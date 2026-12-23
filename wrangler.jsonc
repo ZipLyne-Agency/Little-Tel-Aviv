@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "little-tel-aviv",
+  "account_id": "8b408fdfc15e4918d16420037ff2a278",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [{ "pattern": "littletlv.ziplyne.agency", "custom_domain": true }],
+  // The five-second cache in front of the live feed only works on the real domain.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "durable_objects": { "bindings": [{ "name": "FEED", "class_name": "LiveFeed" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LiveFeed"] }],
+  // A page asks about once a minute; the limit is per address, so it leaves room for a whole office.
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "2701", "simple": { "limit": 120, "period": 60 } }],
+  "limits": { "cpu_ms": 10000 },
+  // Only what the code itself reports. A line per visit would use up the account's shared log allowance.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } }
+}

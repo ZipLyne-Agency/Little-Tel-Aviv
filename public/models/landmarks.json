@@ -1,0 +1,600 @@
+[
+ {
+  "name": "azrieli-round",
+  "file": "models/landmarks/azrieli-round.glb",
+  "x": 150.7,
+  "z": -497,
+  "rotation": 0,
+  "height": 191.2,
+  "replaces": [
+   [
+    149.7,
+    -510.2
+   ],
+   [
+    150.4,
+    -496.9
+   ]
+  ]
+ },
+ {
+  "name": "azrieli-triangle",
+  "file": "models/landmarks/azrieli-triangle.glb",
+  "x": 165,
+  "z": -425,
+  "rotation": 0,
+  "height": 181.0,
+  "replaces": [
+   [
+    167.4,
+    -418.6
+   ],
+   [
+    160.4,
+    -422.2
+   ]
+  ]
+ },
+ {
+  "name": "azrieli-square",
+  "file": "models/landmarks/azrieli-square.glb",
+  "x": 222.2,
+  "z": -503.4,
+  "rotation": 0,
+  "height": 166.0,
+  "replaces": [
+   [
+    220.9,
+    -506.4
+   ],
+   [
+    220.8,
+    -504.4
+   ]
+  ]
+ },
+ {
+  "name": "azrieli-mall",
+  "file": "models/landmarks/azrieli-mall.glb",
+  "x": 184,
+  "z": -520,
+  "rotation": 0,
+  "height": 39.8,
+  "replaces": [
+   [
+    208.9,
+    -574.2
+   ],
+   [
+    185.9,
+    -521.6
+   ],
+   [
+    182.6,
+    -511.4
+   ]
+  ]
+ },
+ {
+  "name": "azrieli-spiral",
+  "file": "models/landmarks/azrieli-spiral.glb",
+  "x": 234,
+  "z": -645.5,
+  "rotation": 0,
+  "height": 351.6,
+  "replaces": [
+   [
+    177.6,
+    -658.1
+   ],
+   [
+    178.4,
+    -647.7
+   ],
+   [
+    184.8,
+    -642.8
+   ],
+   [
+    223.4,
+    -656.7
+   ],
+   [
+    234.4,
+    -647.9
+   ]
+  ]
+ },
+ {
+  "name": "azrieli-sarona",
+  "file": "models/landmarks/azrieli-sarona.glb",
+  "x": -106,
+  "z": -224,
+  "rotation": 0,
+  "height": 239.4,
+  "replaces": [
+   [
+    -105.1,
+    -221.0
+   ],
+   [
+    -98.8,
+    -239.0
+   ],
+   [
+    -91.3,
+    -233.2
+   ],
+   [
+    -100.5,
+    -196.0
+   ],
+   [
+    -115.5,
+    -193.1
+   ]
+  ]
+ },
+ {
+  "name": "marganit",
+  "file": "models/landmarks/marganit.glb",
+  "x": -214,
+  "z": -548,
+  "rotation": 0,
+  "height": 166.0,
+  "replaces": [
+   [
+    -221.6,
+    -549.8
+   ],
+   [
+    -213.8,
+    -549.6
+   ],
+   [
+    -196.4,
+    -545.5
+   ]
+  ]
+ },
+ {
+  "name": "shalom-meir",
+  "file": "models/landmarks/shalom-meir.glb",
+  "x": -1914,
+  "z": 641.5,
+  "rotation": 0,
+  "height": 140.0,
+  "replaces": [
+   [
+    -1914.6,
+    638.6
+   ],
+   [
+    -1915.9,
+    639.2
+   ],
+   [
+    -1910.6,
+    643.4
+   ],
+   [
+    -1924.0,
+    629.7
+   ]
+  ]
+ },
+ {
+  "name": "moshe-aviv",
+  "file": "models/landmarks/moshe-aviv.glb",
+  "x": 1296.3,
+  "z": -1490,
+  "rotation": 0,
+  "height": 235,
+  "replaces": [
+   [
+    1302.0,
+    -1554.0
+   ],
+   [
+    1296.2,
+    -1489.0
+   ],
+   [
+    1296.3,
+    -1489.7
+   ],
+   [
+    1277.1,
+    -1488.3
+   ],
+   [
+    1296.3,
+    -1477.9
+   ],
+   [
+    1282.4,
+    -1468.0
+   ]
+  ]
+ },
+ {
+  "name": "exchange-offices",
+  "file": "models/landmarks/exchange-offices.glb",
+  "x": 1403,
+  "z": -1412,
+  "rotation": 0,
+  "height": 200.5,
+  "replaces": [
+   [
+    1407.1,
+    -1410.8
+   ]
+  ]
+ },
+ {
+  "name": "exchange-homes",
+  "file": "models/landmarks/exchange-homes.glb",
+  "x": 1390,
+  "z": -1378,
+  "rotation": 0,
+  "height": 207.2,
+  "replaces": [
+   [
+    1389.1,
+    -1379.5
+   ]
+  ]
+ },
+ {
+  "name": "diamond-tower",
+  "file": "models/landmarks/diamond-tower.glb",
+  "x": 1145,
+  "z": -1541,
+  "rotation": 0,
+  "height": 128.0,
+  "replaces": [
+   [
+    1146.0,
+    -1545.2
+   ]
+  ]
+ },
+ {
+  "name": "bloomfield",
+  "file": "models/landmarks/bloomfield.glb",
+  "x": -2681.5,
+  "z": 2021.7,
+  "rotation": 0,
+  "height": 39.0,
+  "replaces": [
+   [
+    -2760.3,
+    1983.1
+   ],
+   [
+    -2768.6,
+    1998.8
+   ],
+   [
+    -2714.6,
+    1936.1
+   ],
+   [
+    -2745.5,
+    2013.0
+   ],
+   [
+    -2608.5,
+    1980.3
+   ],
+   [
+    -2747.2,
+    2014.3
+   ],
+   [
+    -2683.7,
+    2026.3
+   ]
+  ]
+ },
+ {
+  "name": "jaffa-clock-tower",
+  "file": "models/landmarks/jaffa-clock-tower.glb",
+  "x": -3181.5,
+  "z": 1659.5,
+  "rotation": 0,
+  "height": 26.1,
+  "replaces": [
+   [
+    -3181.8,
+    1656.2
+   ],
+   [
+    -3181.4,
+    1659.8
+   ]
+  ]
+ },
+ {
+  "name": "habima",
+  "file": "models/landmarks/habima.glb",
+  "x": -1034,
+  "z": -310,
+  "rotation": 0,
+  "height": 27.4,
+  "replaces": [
+   [
+    -1035.4,
+    -310.1
+   ],
+   [
+    -1035.9,
+    -309.0
+   ],
+   [
+    -1057.4,
+    -325.9
+   ]
+  ]
+ },
+ {
+  "name": "tel-aviv-museum",
+  "file": "models/landmarks/tel-aviv-museum.glb",
+  "x": -362,
+  "z": -830,
+  "rotation": 0,
+  "height": 20.0,
+  "replaces": [
+   [
+    -334.2,
+    -851.0
+   ],
+   [
+    -358.9,
+    -852.2
+   ],
+   [
+    -346.2,
+    -837.6
+   ],
+   [
+    -384.2,
+    -836.8
+   ],
+   [
+    -305.6,
+    -881.5
+   ],
+   [
+    -293.0,
+    -869.3
+   ],
+   [
+    -324.5,
+    -869.9
+   ],
+   [
+    -307.3,
+    -850.6
+   ],
+   [
+    -394.3,
+    -820.1
+   ],
+   [
+    -394.3,
+    -820.1
+   ],
+   [
+    -282.1,
+    -853.0
+   ],
+   [
+    -291.9,
+    -838.1
+   ],
+   [
+    -323.4,
+    -836.7
+   ],
+   [
+    -311.4,
+    -825.1
+   ]
+  ]
+ },
+ {
+  "name": "dizengoff-center",
+  "file": "models/landmarks/dizengoff-center.glb",
+  "x": -1420,
+  "z": -585,
+  "rotation": 0,
+  "height": 122.2,
+  "replaces": [
+   [
+    -1455.2,
+    -616.7
+   ],
+   [
+    -1456.4,
+    -613.3
+   ],
+   [
+    -1512.2,
+    -615.7
+   ],
+   [
+    -1364.4,
+    -610.9
+   ],
+   [
+    -1364.7,
+    -598.9
+   ],
+   [
+    -1413.3,
+    -605.6
+   ],
+   [
+    -1392.6,
+    -605.3
+   ],
+   [
+    -1453.6,
+    -582.4
+   ],
+   [
+    -1444.3,
+    -578.7
+   ]
+  ]
+ },
+ {
+  "name": "reading",
+  "file": "models/landmarks/reading.glb",
+  "x": -1080,
+  "z": -3850,
+  "rotation": 0,
+  "height": 153.5,
+  "replaces": [
+   [
+    -1029.8,
+    -3990.5
+   ],
+   [
+    -1025.7,
+    -3903.0
+   ],
+   [
+    -1043.5,
+    -3979.1
+   ],
+   [
+    -1048.6,
+    -3937.9
+   ],
+   [
+    -1072.2,
+    -3887.3
+   ],
+   [
+    -1086.5,
+    -3857.5
+   ],
+   [
+    -1016.1,
+    -3904.8
+   ],
+   [
+    -1007.9,
+    -3891.4
+   ],
+   [
+    -1127.8,
+    -3819.9
+   ],
+   [
+    -1133.5,
+    -3804.7
+   ],
+   [
+    -1112.2,
+    -3798.7
+   ],
+   [
+    -1124.4,
+    -3796.8
+   ],
+   [
+    -1134.4,
+    -3796.3
+   ],
+   [
+    -1146.1,
+    -3777.0
+   ],
+   [
+    -1088.4,
+    -3856.9
+   ],
+   [
+    -1062.9,
+    -3842.7
+   ],
+   [
+    -1077.6,
+    -3832.1
+   ],
+   [
+    -1076.4,
+    -3833.1
+   ]
+  ]
+ },
+ {
+  "name": "great-synagogue",
+  "file": "models/landmarks/great-synagogue.glb",
+  "x": -1677.6,
+  "z": 622.3,
+  "rotation": 0,
+  "height": 29.7,
+  "replaces": [
+   [
+    -1679.7,
+    619.6
+   ],
+   [
+    -1677.2,
+    624.4
+   ],
+   [
+    -1690.3,
+    653.2
+   ]
+  ]
+ },
+ {
+  "name": "hassan-bek",
+  "file": "models/landmarks/hassan-bek.glb",
+  "x": -2508,
+  "z": 402,
+  "rotation": 0,
+  "height": 37.6,
+  "replaces": [
+   [
+    -2506.4,
+    400.6
+   ],
+   [
+    -2509.6,
+    402.2
+   ],
+   [
+    -2513.2,
+    410.7
+   ]
+  ]
+ },
+ {
+  "name": "central-bus-station",
+  "file": "models/landmarks/central-bus-station.glb",
+  "x": -985,
+  "z": 1600,
+  "rotation": 0,
+  "height": 31.6,
+  "replaces": [
+   [
+    -985,
+    1589
+   ],
+   [
+    -938.6,
+    1700.3
+   ],
+   [
+    -942.0,
+    1539.4
+   ]
+  ]
+ }
+]
