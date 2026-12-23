@@ -25,10 +25,12 @@ export class LiveFeed extends DurableObject<Env> {
   }
 }
 
-/** Everything but the live feed is a static file and never gets here, unless no such file exists. */
+/** Only the live feed and the first page come through here. The rest are static files, unless no such file exists. */
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url)
+    if (url.protocol === 'http:' && url.hostname.endsWith('.ziplyne.agency')) return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 308)
+    if (url.pathname === '/') return env.ASSETS.fetch(req)
     if (url.pathname !== '/api/live') return new Response('Not found', { status: 404 })
     if (req.method !== 'GET') return new Response(null, { status: 405 })
     if (!(await env.LIMIT.limit({ key: req.headers.get('CF-Connecting-IP') ?? '' })).success) return new Response(null, { status: 429 })
@@ -36,7 +38,8 @@ export default {
     const key = new Request(`${url.origin}/api/live`)
     let r = await caches.default.match(key)
     if (!r) {
-      const body = await env.FEED.getByName('tel-aviv', { locationHint: 'me' }).live()
+      // Cloudflare moves or restarts the object now and then, which fails whoever is asking at that moment: ask once more.
+      const ask = () => env.FEED.getByName('tel-aviv', { locationHint: 'me' }).live(), body = await ask().catch(ask)
       r = new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=0, s-maxage=5', 'X-Content-Type-Options': 'nosniff' } })
       ctx.waitUntil(caches.default.put(key, r.clone()))
     }
