@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#e9e3d6">
 <title>תל אביב הקטנה · Little Tel Aviv</title>
-<meta name="description" content="הרכבת הקלה והאוטובוסים של תל אביב, חיים ובתלת ממד. Tel Aviv's trains and buses, live in 3D.">
+<meta name="description" content="האוטובוסים והרכבות האמיתיים של תל אביב, בזמן אמת ובתלת ממד. Tel Aviv's real buses and trains, live in 3D.">
 <link rel="canonical" href="https://littletlv.ziplyne.agency/">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-180.png">
@@ -13,16 +13,36 @@
 <meta property="og:url" content="https://littletlv.ziplyne.agency/">
 <meta property="og:site_name" content="תל אביב הקטנה · Little Tel Aviv">
 <meta property="og:title" content="תל אביב הקטנה · Little Tel Aviv">
-<meta property="og:description" content="הרכבת הקלה והאוטובוסים של תל אביב, חיים ובתלת ממד. Tel Aviv's trains and buses, live in 3D.">
-<meta property="og:image" content="https://littletlv.ziplyne.agency/share.jpg">
+<meta property="og:description" content="האוטובוסים והרכבות האמיתיים של תל אביב, בזמן אמת ובתלת ממד. Tel Aviv's real buses and trains, live in 3D.">
+<meta property="og:image" content="https://littletlv.ziplyne.agency/share.jpg?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
+<script>
+// Before the map's own code arrives: the reader's language, a first visit, and day or night, so the welcome is right from the first frame.
+(function () {
+  var e = document.documentElement, saved, seen
+  try { saved = localStorage.getItem('lang'); seen = localStorage.getItem('welcomed') } catch (x) {}
+  var q = new URLSearchParams(location.search).get('lang') || saved, now = new Date(), r = Math.PI / 180
+  e.lang = q === 'he' || q === 'en' ? q : navigator.languages.some(function (l) { return /^(he|iw)/.test(l) }) ? 'he' : 'en'
+  e.dir = e.lang === 'he' ? 'rtl' : 'ltr'
+  e.toggleAttribute('data-welcome', !seen)
+  var dec = -23.44 * r * Math.cos(2 * Math.PI * (now / 864e5 % 365.2425 + 10) / 365.2425), h = (now / 36e5 % 24 * 15 + 34.8 - 180) * r, lat = 32.07 * r
+  e.toggleAttribute('data-night', Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(h) < -0.061)
+})()
+</script>
 <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
 <canvas id="map" tabindex="0"></canvas>
 <canvas id="labels" aria-hidden="true"></canvas>
+<section id="welcome" class="card" aria-labelledby="claim">
+<div class="brand"><b><span class="he"><i>תל אביב</i> הקטנה</span><span class="en">Little <i>Tel Aviv</i></span></b><button class="soft lang" disabled><span class="he" lang="en">English</span><span class="en" lang="he">עברית</span></button></div>
+<h1 id="claim"><span class="he">כל האוטובוסים והרכבות כאן אמיתיים</span><span class="en">Every bus and train here is real</span></h1>
+<p class="status wait"><i></i><span><span class="he">טוען</span><span class="en">Loading</span></span></p>
+<div class="acts"><button class="go" disabled><span class="he">נסיעה ברכבת</span><span class="en">Ride a Train</span></button><button class="soft look" disabled><span class="he">למפה</span><span class="en">Explore the Map</span></button></div>
+</section>
 <div id="ui"></div>
+<a id="built" class="card" href="https://ziplyne.agency" target="_blank" rel="noopener"><span class="he">נבנה על ידי</span><span class="en">Built by</span><img class="day" src="/brand/ziplyne-dark.webp" alt="ZipLyne" width="480" height="109"><img class="dark" src="/brand/ziplyne-light.webp" alt="ZipLyne" width="480" height="109"></a>
 </body>
 </html>

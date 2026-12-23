@@ -119,6 +119,10 @@ onmessage = (e: MessageEvent<{ key: number; buf: ArrayBuffer; count: number; poi
   const N = outer.length / 8, cell = (i: number) => Math.min(3, Math.max(0, Math.floor(outer[8 * i] / 250) + 2)) * 4 + Math.min(3, Math.max(0, Math.floor(outer[8 * i + 1] / 250) + 2)), order = Array.from({ length: N }, (_, i) => i).sort((p, q) => cell(p) - cell(q)), out = new Float32Array(N * 8), cells: number[] = new Array(17).fill(0)
   order.forEach((i, k) => { for (let j = 0; j < 8; j++) out[8 * k + j] = outer[8 * i + j]; cells[cell(i) + 1]++ })
   for (let i = 0; i < 16; i++) cells[i + 1] += cells[i]
-  const on = new Float32Array(props), line = edges.slice(0, ed), P = pos.slice(0, v * 4), R = nor.slice(0, v * 4), F = face.slice(0, v * 4)
-  postMessage({ key, pos: P, nor: R, face: F, index, roofs: roof.length, towers, edges: line, props: on, outer: out, cells }, { transfer: [on.buffer, out.buffer, line.buffer, P.buffer, R.buffer, F.buffer, index.buffer] })
+  // Roof objects the same way, water heaters before stair heads.
+  const T = props.length / 6, spot = (i: number) => 16 * props[6 * i + 4] + Math.min(3, Math.max(0, Math.floor(props[6 * i] / 250) + 2)) * 4 + Math.min(3, Math.max(0, Math.floor(props[6 * i + 1] / 250) + 2)), rank = Array.from({ length: T }, (_, i) => i).sort((p, q) => spot(p) - spot(q)), on = new Float32Array(T * 6), caps: number[] = new Array(33).fill(0)
+  rank.forEach((i, k) => { for (let j = 0; j < 6; j++) on[6 * k + j] = props[6 * i + j]; caps[spot(i) + 1]++ })
+  for (let i = 0; i < 32; i++) caps[i + 1] += caps[i]
+  const line = edges.slice(0, ed), P = pos.slice(0, v * 4), R = nor.slice(0, v * 4), F = face.slice(0, v * 4)
+  postMessage({ key, pos: P, nor: R, face: F, index, roofs: roof.length, towers, edges: line, props: on, tops: caps, outer: out, cells }, { transfer: [on.buffer, out.buffer, line.buffer, P.buffer, R.buffer, F.buffer, index.buffer] })
 }

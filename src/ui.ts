@@ -1,10 +1,10 @@
-import { age, agency, away, count, lang, minutes, pick, setLang, t, toward } from './i18n.ts'
+import { age, agency, away, count, delay, lang, minutes, onMap, pick, setLang, t, toward } from './i18n.ts'
 import type { LiveFeed, Vehicle } from './live.ts'
 import type { RawStop, Route } from './shared/routes.ts'
 import type { Station } from './overlay.ts'
 
 export type Pick = { kind: 'vehicle'; id: string; /** Filled in when opened, to notice a vehicle starting another route. */ route?: number } | { kind: 'route'; id: number } | { kind: 'stop'; stops: number[] }
-export interface Host { select(p: Pick | undefined): void; near(): void; follow(on: boolean): void; following(): boolean; north(): void; language(): void; buses(on: boolean): void }
+export interface Host { select(p: Pick | undefined): void; near(): void; follow(on: boolean): void; following(): boolean; north(): void; language(): void; buses(on: boolean): void; /** The best vehicle for a first ride. */ ride(): Pick | undefined }
 
 const ICON = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>', close: '<path d="M6 6l12 12M18 6 6 18"/>', back: '<path d="m9 5 7 7-7 7"/>',
@@ -38,6 +38,7 @@ export class Ui {
     this.keys = stops.map(s => norm(`${s[1]} ${s[2]} ${s[0]}`))
     this.build()
     setInterval(() => this.refresh(), 1000)
+    window.addEventListener('keydown', e => { if (e.key === 'Escape') this.begin() })
     // An open phone keyboard covers the end of the results: that much more to scroll.
     const seen = window.visualViewport, room = () => root.style.setProperty('--keys', `${seen ? Math.max(0, Math.round(innerHeight - seen.height - seen.offsetTop)) : 0}px`)
     seen?.addEventListener('resize', room); seen?.addEventListener('scroll', room)
@@ -45,12 +46,31 @@ export class Ui {
   private $<T extends HTMLElement = HTMLElement>(q: string) { return this.root.querySelector<T>(q)! }
   get current() { return this.stack.at(-1) }
 
+  /** The first visit opens on what this is; any choice or tap on the map puts it away for good. */
+  private get welcome() { return document.documentElement.hasAttribute('data-welcome') }
+  private begin() {
+    if (!this.welcome) return
+    document.documentElement.removeAttribute('data-welcome')
+    try { localStorage.setItem('welcomed', '1') } catch { /* Shown again next time. */ }
+  }
+  private readonly card = document.querySelector<HTMLElement>('#welcome')!
+  private greet() {
+    const w = <T extends HTMLElement>(q: string) => this.card.querySelector<T>(q)!
+    const talk = w<HTMLButtonElement>('.lang'), look = w<HTMLButtonElement>('.look'), go = w<HTMLButtonElement>('.go')
+    talk.disabled = look.disabled = false
+    talk.onclick = () => this.speak(); look.onclick = () => this.begin()
+    go.onclick = () => { const p = this.host.ride(); if (p) this.open(p) }
+  }
+  private speak() { setLang(lang === 'he' ? 'en' : 'he'); this.build(); this.show(); this.host.language() }
+
   private build() {
+    document.querySelector<HTMLAnchorElement>('#built')!.href = `https://ziplyne.agency${pick('/he', '')}`
+    this.greet()
     const query = this.root.querySelector('input')?.value ?? ''
     document.title = pick('תל אביב הקטנה', 'Little Tel Aviv')
     this.root.innerHTML = `
 <section class="side">
-  <div class="card home"><div class="brand"><b>${pick('<i>תל אביב</i> הקטנה', 'Little <i>Tel Aviv</i>')}</b><button class="soft lang" lang="${lang === 'he' ? 'en' : 'he'}">${t('other')}</button></div>
+  <div class="card home"><div class="brand"><b>${pick('<i>תל אביב</i> הקטנה', 'Little <i>Tel Aviv</i>')}</b><button class="soft lang" lang="${lang === 'he' ? 'en' : 'he'}">${t('other')}</button></div><p class="tag">${t('tag')}</p>
     <label class="find">${icon('search')}<input type="search" enterkeyhint="search" autocomplete="off" spellcheck="false" placeholder="${t('search')}" aria-label="${t('search')}"><button class="clear" hidden aria-label="${t('clear')}">${icon('close')}</button></label>
     <div class="results" hidden><div class="list"></div></div>
     <div class="more-home"><button class="line redline"><b class="badge rail">1</b><span>${t('redLine')}</span><em class="n-rail"></em></button>
@@ -61,7 +81,7 @@ export class Ui {
 </section>
 <div class="dock card"><button class="near">${icon('near')}${t('near')}</button><time></time><span class="status" role="status"><i></i><span></span></span><button class="icon compass" aria-label="${t('north')}"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2.5v3.6" stroke-width="3"/><path d="M9.4 16V9.6l5.2 6.4V9.6"/></svg></button></div>
 <div class="toast" role="status" hidden></div>
-<dialog><header><h2>${t('about')}</h2><button class="icon" aria-label="${t('close')}">${icon('close')}</button></header><div class="list credits"></div></dialog>`
+<dialog><header><h2>${t('about')}</h2><button class="icon" aria-label="${t('close')}">${icon('close')}</button></header><p class="source">${t('source')}</p><div class="list credits"></div></dialog>`
     const input = this.$<HTMLInputElement>('input'), clear = this.$('.clear')
     input.value = query; clear.hidden = !query
     input.oninput = () => { clear.hidden = !input.value; this.search(input.value) }
@@ -71,7 +91,7 @@ export class Ui {
       if (e.key === 'Enter') this.$('.results button')?.click()
     }
     clear.onclick = () => { input.value = ''; clear.hidden = true; this.closeSearch(); this.show(); input.focus() }
-    this.$('.lang').onclick = () => { const open = !this.$('.results').hidden; setLang(lang === 'he' ? 'en' : 'he'); this.build(); this.show(); if (open) this.search(this.$<HTMLInputElement>('input').value); this.host.language() }
+    this.$('.lang').onclick = () => { const open = !this.$('.results').hidden; this.speak(); if (open) this.search(this.$<HTMLInputElement>('input').value) }
     this.$('.chip').onclick = e => { this.busesOn = !this.busesOn; (e.currentTarget as HTMLElement).setAttribute('aria-pressed', String(this.busesOn)); this.host.buses(this.busesOn) }
     this.$('.near').onclick = () => this.host.near()
     this.$('.redline').onclick = () => {
@@ -85,7 +105,6 @@ export class Ui {
     this.$('dialog .icon').onclick = () => dialog.close()
     dialog.onclick = e => { if (e.target === dialog) dialog.close() }
     this.$('.credits').innerHTML = ([
-      ['מבית ZipLyne', 'Made by ZipLyne', 'https://ziplyne.agency'],
       ['משרד התחבורה', 'Ministry of Transport', 'https://www.gov.il/he/departments/general/gtfs_general_transit_feed_specifications'],
       ['הסדנא לידע ציבורי, אוטובוס פתוח', 'Hasadna Open Bus', 'https://open-bus-stride-api.hasadna.org.il/'],
       ['עיריית תל אביב-יפו', 'Tel Aviv-Yafo Municipality', 'https://gisn.tel-aviv.gov.il/iview2js4/index.aspx'],
@@ -115,6 +134,7 @@ export class Ui {
 
   /** Opens a pick. From inside the panel it stacks, so the first button goes back. */
   open(p: Pick | undefined, deeper = false) {
+    this.begin()
     if (p?.kind === 'vehicle') p = { ...p, route: this.feed.vehicles.get(p.id)?.route.id }
     this.stack = p ? (deeper ? [...this.stack, p] : [p]) : []
     if (!p) this.$('.panel').classList.remove('tall')
@@ -216,12 +236,17 @@ export class Ui {
   private refresh() {
     const late = this.feed.behind(), st = this.$('.status')
     st.className = `status ${late === undefined ? (this.feed.broken ? 'bad' : 'wait') : late > 240 ? 'old' : 'ok'}`
-    const say = late === undefined ? (!this.feed.broken ? t('loading') : this.feed.lastGood ? t('stopped') + clock(this.feed.lastGood) : t('offline')) : `${t('live')} · ${age(late)}`
+    const say = late === undefined ? (!this.feed.broken ? t('loading') : this.feed.lastGood ? t('stopped') + clock(this.feed.lastGood) : t('offline')) : `${t('live')} · ${delay(late)}`
     if (this.said !== say || !st.lastElementChild!.innerHTML) st.lastElementChild!.innerHTML = this.said = say
     this.$('time').textContent = clock(this.feed.now())
     let rail = 0, bus = 0
     for (const v of this.feed.vehicles.values()) if (v.alpha > 0.2) { if (v.route.rail) rail++; else bus++ }
     this.$('.n-rail').textContent = rail ? `${count(rail)} ${t('trains')}` : ''; this.$('.n-bus').textContent = bus ? count(bus) : ''
+    if (this.welcome) {
+      const s = this.card.querySelector<HTMLElement>('.status')!, go = this.card.querySelector<HTMLButtonElement>('.go')!, any = late !== undefined && rail + bus > 0
+      s.className = st.className; s.lastElementChild!.textContent = any ? onMap(bus, rail) : say
+      go.disabled = !any; go.textContent = t(any && !rail ? 'rideBus' : 'ride')
+    }
     const p = this.current
     if (!p || this.$('.panel').hidden) return
     const fo = this.root.querySelector<HTMLElement>('.follow'), on = String(this.host.following())

@@ -8,12 +8,12 @@ const T = {
   offline: ['אין חיבור לנתונים החיים', 'Live data unavailable'], loading: ['טוען', 'Loading'], outside: ['המיקום שלך מחוץ למפה', 'You are outside this map'],
   noLocation: ['אין גישה למיקום', 'Location is turned off'], about: ['אודות', 'About'], gone: ['הנסיעה הסתיימה', 'This trip has ended'], lost: ['אין מיקום עדכני', 'No recent position'], stopped: ['הנתונים נעצרו ב־', 'Live data stopped at '], positions: ['מיקומים מ', 'Positions from '],
   north: ['צפון למעלה', 'Face North'],
+  tag: ['אוטובוסים ורכבות אמיתיים, בזמן אמת', 'Real buses and trains, live'], ride: ['נסיעה ברכבת', 'Ride a Train'], rideBus: ['נסיעה באוטובוס', 'Ride a Bus'],
+  source: ['המיקומים מגיעים ממשרד התחבורה, בעיכוב של כשתי דקות. המכוניות החונות, חזיתות החנויות וצבעי הקירות מומצאים.', 'Positions come from the Ministry of Transport, about 2 minutes behind. Parked cars, shopfronts and wall colors are made up.'],
 } as const
 export type Key = keyof typeof T
-export let lang: Lang = (() => {
-  const q = new URLSearchParams(location.search).get('lang') ?? localStorage.getItem('lang')
-  return q === 'he' || q === 'en' ? q : navigator.languages.some(l => /^(he|iw)/.test(l)) ? 'he' : 'en'
-})()
+/** Chosen in index.html, before the first frame. */
+export let lang: Lang = document.documentElement.lang === 'he' ? 'he' : 'en'
 export function setLang(l: Lang) { lang = l; localStorage.setItem('lang', l); document.documentElement.lang = l; document.documentElement.dir = l === 'he' ? 'rtl' : 'ltr' }
 export const t = (k: Key) => T[k][lang === 'he' ? 0 : 1]
 /** Picks the reader's language, or Hebrew when no English name was published. */
@@ -22,6 +22,13 @@ export const minutes = (m: number) => (lang === 'he' ? `${m} דק׳` : `${m} min
 export const age = (sec: number) => {
   const m = Math.max(1, Math.round(sec / 60))
   return lang === 'he' ? (m === 1 ? 'לפני דקה' : m === 2 ? 'לפני 2 דקות' : `לפני ${m} דקות`) : `${m} min ago`
+}
+/** How far behind the clock the map runs. */
+export const delay = (sec: number) => { const m = Math.max(1, Math.round(sec / 60)); return lang === 'he' ? `עיכוב ${m} דק׳` : `${m} min delay` }
+/** What is on the map now: "Live: 990 buses, 15 trains". */
+export const onMap = (bus: number, rail: number) => {
+  const n = (k: number, one: string, many: string) => (k ? [k === 1 ? one : `${count(k)} ${many}`] : [])
+  return lang === 'he' ? `בזמן אמת: ${[...n(bus, 'אוטובוס אחד', 'אוטובוסים'), ...n(rail, 'רכבת אחת', 'רכבות')].join(', ')}` : `Live: ${[...n(bus, '1 bus', 'buses'), ...n(rail, '1 train', 'trains')].join(', ')}`
 }
 /** Rounded the way a person would say it. */
 export const distance = (m: number) => {

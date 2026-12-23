@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { Vehicle } from './live.ts'
 import { CLOSED, LIFT, lifted } from './track.ts'
-import { OVER } from './works.ts'
+import { finish, OVER } from './works.ts'
 
 export const RED = '#d3122f', BUS = '#1f5fd0'
 const MAX = 4200, NEAR = 260, TRAMS = 120
@@ -56,7 +56,7 @@ export class Fleet {
     const shade = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, ...OVER,
       vertexShader: 'varying vec2 q; void main(){ q = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'varying vec2 q; void main(){ vec2 e = smoothstep(vec2(1.0), vec2(0.55), abs(q)); gl_FragColor = vec4(0.05, 0.05, 0.09, 0.5 * e.x * e.y); }',
+      fragmentShader: finish('varying vec2 q; void main(){ vec2 e = smoothstep(vec2(1.0), vec2(0.55), abs(q)); gl_FragColor = vec4(0.05, 0.05, 0.09, 0.5 * e.x * e.y); }'),
     })
     shade.transparent = false
     this.blob = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shade, MAX)
@@ -64,7 +64,7 @@ export class Fleet {
     this.streak = new Streaks(night); this.group.add(this.blob, this.streak.mesh)
     this.o.rotation.order = 'YZX'
     this.paint = this.livery(night); this.faint = new THREE.ShaderMaterial({
-      depthFunc: THREE.GreaterDepth, depthWrite: false, ...OVER, vertexShader: 'attribute vec3 tint; attribute vec3 info; varying vec4 c; void main(){ c = vec4(tint, info.y * 0.6); gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }', fragmentShader: 'varying vec4 c; void main(){ gl_FragColor = c; }',
+      depthFunc: THREE.GreaterDepth, depthWrite: false, ...OVER, vertexShader: 'attribute vec3 tint; attribute vec3 info; varying vec4 c; void main(){ c = vec4(tint, info.y * 0.6); gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }', fragmentShader: finish('varying vec4 c; void main(){ gl_FragColor = c; }'),
     })
   }
   private readonly paint: THREE.Material
@@ -113,7 +113,7 @@ diffuseColor.a *= vInfo.y;`)
   }
 
   /** `mpp` is metres per CSS pixel at the point the camera looks at, `held` the vehicle being ridden: only that one shows through buildings. */
-  update(list: Iterable<Vehicle>, mpp: number, buses: boolean, focus: ((v: Vehicle) => boolean) | undefined, stale: (v: Vehicle) => boolean, eye: { x: number; z: number }, held?: string) {
+  update(list: Iterable<Vehicle>, mpp: number, buses: boolean, focus: ((v: Vehicle) => boolean) | undefined, stale: (v: Vehicle) => boolean, eye: { x: number; z: number }, inView: (x: number, z: number, r: number) => boolean, held?: string) {
     if (!this.ready) return
     const S = THREE.MathUtils.smoothstep, o = this.o, far = S(mpp, 0.8, 7), up = CLOSED(mpp), sunk = 1 - up
     // True size until a bus would be only a few pixels wide; then both grow, trains more than buses.
@@ -125,7 +125,7 @@ diffuseColor.a *= vInfo.y;`)
     const shadow = (length: number, width: number) => { if (d < MAX) { o.position.y += 0.05; o.scale.set(length, 1, width); o.updateMatrix(); this.blob.setMatrixAt(d++, o.matrix) } }
     for (const v of list) {
       v.body.length = 0
-      if (!v.alpha) continue
+      if (!v.alpha || !inView(v.x, v.z, v.route.rail ? 80 * lt + 20 : 14 * kb + 20)) continue
       const lit = !focus || mpp < 0.5 || focus(v), own = v.route.rail ? this.red : this.blue, color = !lit ? this.soft : stale(v) ? this.dim.copy(own).lerp(this.soft, 0.6) : own
       const detail = close && Math.hypot(v.x - eye.x, v.z - eye.z) < reach
       if (!v.route.rail) {
@@ -181,11 +181,11 @@ class Streaks {
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       vertexShader: 'attribute vec4 info; varying vec4 v; void main(){ v = info; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
       // info: across (-1 to 1), along (0 at the vehicle, 1 at the end), kind (0 beam, 1 wake), strength
-      fragmentShader: `uniform float night; uniform vec3 red; varying vec4 v; void main(){
+      fragmentShader: finish(`uniform float night; uniform vec3 red; varying vec4 v; void main(){
         float a = abs(v.x), t = v.y;
         if (v.z < 0.5) { float k = exp(-t * 1.5) * (1.0 - t) * (1.0 - smoothstep(0.35 + 0.4 * t, 1.0, a)); gl_FragColor = vec4(vec3(1.0, 0.96, 0.87) * mix(1.15, 1.5, night), k * v.w * mix(0.8, 0.95, night)); }
         else gl_FragColor = vec4(red * 1.1, (1.0 - t) * (1.0 - t) * (1.0 - smoothstep(0.55, 1.0, a)) * v.w * 0.75);
-      }`,
+      }`),
     }))
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 10.8
   }

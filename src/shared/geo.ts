@@ -28,11 +28,16 @@ export class Line {
     this.length = d
   }
 
-  /** Point, height and heading at distance s. */
-  sample(s: number, out: Spot) {
+  /** Point, height and heading at distance s. `near` remembers the stretch it was found on, and is where the next search starts. */
+  sample(s: number, out: Spot, near?: { i: number }) {
     const { p, h, at, n } = this
-    let lo = 0, hi = n - 1
-    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (at[m] <= s) lo = m; else hi = m }
+    let lo = near ? Math.min(near.i, n - 2) : -1, hi: number
+    for (let steps = 6; lo >= 0; steps--) {
+      if (at[lo] > s && lo) lo--; else if (lo < n - 2 && at[lo + 1] <= s) lo++; else break
+      if (!steps) lo = -1
+    }
+    if (lo < 0) { lo = 0; hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (at[m] <= s) lo = m; else hi = m } } else hi = lo + 1
+    if (near) near.i = lo
     const span = at[hi] - at[lo] || 1
     const t = Math.min(1, Math.max(0, (s - at[lo]) / span))
     const dx = p[2 * hi] - p[2 * lo], dz = p[2 * hi + 1] - p[2 * lo + 1]
@@ -56,8 +61,9 @@ export class Line {
       const ax = p[2 * i - 2], az = p[2 * i - 1], dx = p[2 * i] - ax, dz = p[2 * i + 1] - az
       const l2 = dx * dx + dz * dz
       const t = l2 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l2)) : 0
-      const off = Math.hypot(ax + dx * t - x, az + dz * t - z)
-      if (off > 160) continue
+      const ox = ax + dx * t - x, oz = az + dz * t - z, o2 = ox * ox + oz * oz
+      if (o2 > 25600) continue
+      const off = Math.sqrt(o2)
       const s = at[i - 1] + (at[i] - at[i - 1]) * t
       if (s - lastS > 200) { if (run.off < Infinity) runs.push(run); run = { s, off } }
       else if (off < run.off) run = { s, off }
@@ -78,8 +84,12 @@ export class Line {
  * Past the last report it coasts on for a short while and then waits.
  */
 export function along(f: ArrayLike<number>, t: number, coast = 45): number {
+  if (f.length === 2 || t <= f[0]) return f[1]
+  return curve(f, t, coast).at(t)
+}
+/** The stretch of that motion around time t, good for any time after `from` and up to `to`. */
+export function curve(f: ArrayLike<number>, t: number, coast = 45): { f: ArrayLike<number>; from: number; to: number; at: (t: number) => number } {
   const n = f.length / 2
-  if (n === 1 || t <= f[0]) return f[1]
   const slope = (i: number) => (f[2 * i + 3] - f[2 * i + 1]) / (f[2 * i + 2] - f[2 * i])
   const tangent = (i: number) => {
     if (i === 0) return slope(0)
@@ -90,12 +100,13 @@ export function along(f: ArrayLike<number>, t: number, coast = 45): number {
     return (w1 + w2) / (w1 / a + w2 / b)
   }
   const lastT = f[2 * n - 2]
+  if (n === 1 || t <= f[0]) { const s = f[1]; return { f, from: -Infinity, to: n === 1 ? Infinity : f[0], at: () => s } }
   if (t >= lastT) {
-    const u = Math.min(1, (t - lastT) / coast)
-    return f[2 * n - 1] + tangent(n - 1) * coast * (u - u * u / 2)
+    const s = f[2 * n - 1], m = tangent(n - 1)
+    return { f, from: lastT, to: Infinity, at: t => { const u = Math.min(1, (t - lastT) / coast); return s + m * coast * (u - u * u / 2) } }
   }
   let i = 0
   while (t > f[2 * i + 2]) i++
-  const h = f[2 * i + 2] - f[2 * i], u = (t - f[2 * i]) / h, u2 = u * u, u3 = u2 * u
-  return (2 * u3 - 3 * u2 + 1) * f[2 * i + 1] + (u3 - 2 * u2 + u) * h * tangent(i) + (3 * u2 - 2 * u3) * f[2 * i + 3] + (u3 - u2) * h * tangent(i + 1)
+  const t0 = f[2 * i], h = f[2 * i + 2] - t0, s0 = f[2 * i + 1], s1 = f[2 * i + 3], m0 = tangent(i), m1 = tangent(i + 1)
+  return { f, from: t0, to: f[2 * i + 2], at: t => { const u = (t - t0) / h, u2 = u * u, u3 = u2 * u; return (2 * u3 - 3 * u2 + 1) * s0 + (u3 - 2 * u2 + u) * h * m0 + (3 * u2 - 2 * u3) * s1 + (u3 - u2) * h * m1 } }
 }

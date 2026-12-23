@@ -1,12 +1,16 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { AWNING, COAT } from './dress.ts'
+import { load } from './data.ts'
+import type { Data } from './data.worker.ts'
 import { HEIGHT } from './height.ts'
+import { release } from './release.ts'
 import type { Tier } from './quality.ts'
-import { Paint as Lines, Works } from './works.ts'
+import { finish, Paint as Lines, Works } from './works.ts'
 
-interface Meta { frame: number[]; coast: [number, number]; modelled: [tile: number, n: number][]; buildings: { size: number; tiles: number[][] }; ground: Record<string, number[][]>; groundSize: number }
-interface Tile { x: number; z: number; mesh?: THREE.Mesh; props?: THREE.Mesh; outer?: { x: number; z: number; mesh: THREE.Mesh }[]; asked: boolean; roofs: number; all: number; spec: number[] }
+interface Meta { frame: number[]; coast: [number, number]; modelled: [tile: number, n: number][]; buildings: { size: number; tiles: number[][] }; groundSize: number }
+interface Bit { x: number; z: number; mesh: THREE.Mesh; /** Another shape for up close and one for further off. */ near?: THREE.BufferGeometry; far?: THREE.BufferGeometry }
+interface Tile { x: number; z: number; mesh?: THREE.Mesh; small?: THREE.Group; props?: Bit[]; outer?: Bit[]; asked: boolean; roofs: number; all: number; spec: number[] }
 
 /** Quiet by design: the trains and buses are the only strong color on the map. */
 const DAY = { base: '#d5d2cb', road: '#8b8987', bed: '#6e6c6a', ballast: '#a39a8d', park: '#b4d09f', sand: '#e8dec6', water: '#94b4c9', block: '#dedcd7', tree: '#7fa56c', curb: '#efece6', walk: '#c5c2bc', paving: '#dfd5c6', site: '#d3c9b6', turf: '#9cc482', court: '#c4a08a', lot: '#9b9995' }
@@ -15,7 +19,17 @@ export type Paint = keyof typeof DAY
 
 /** How much of its height a building keeps: all of it, unless it is in the way of a ride. */
 // Small things on a building fade in dot by dot as the camera comes near; nothing ever changes size.
-const FADE = 'if (grow < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= grow) discard;'
+const FADE = 'if (vSeen < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= vSeen) discard;'
+const SEEN = 'uniform float grow, reach; uniform vec4 focus; varying float vSeen;'
+/** They thin out towards the end of their reach too, so none pops up while the camera rides. */
+const seen = 'vSeen = grow * (1.0 - smoothstep(reach * 0.72, reach, distance(spot.xy + modelMatrix[3].xz, focus.xz)));'
+
+const NONE = new Uint8Array(0)
+/** `spot`: where a tree stands, its crown's radius, and the number that makes it its own: how it is turned, how tall it grew and how green it is. */
+const CROWN = 'attribute vec4 spot; vec3 crown(){ return vec3(spot.z, (1.1 + spot.z * 0.62) * (0.88 + spot.w * 0.24), spot.z); } vec3 turned(vec3 p){ float c = cos(spot.w * 6.28), s = sin(spot.w * 6.28); return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x); }'
+const PLANTED = 'vec3 transformed = turned(position * crown()) + vec3(spot.x, 0.0, spot.y);'
+/** Middle of one of the sixteen squares of 250 m in a tile. */
+const square = (c: number) => [(Math.floor(c / 4) - 1.5) * 250, (c % 4 - 1.5) * 250] as const
 
 /** The still city: ground layers, sea, buildings by tile, and trees. */
 export class City {
@@ -26,16 +40,19 @@ export class City {
   private readonly time = { value: 0 }
   /** Roof objects and balconies fade in as the camera comes near. */
   private readonly grow = { value: 0 }
+  private readonly reach = { roofs: { value: 1 }, balconies: { value: 1 } }
   private readonly mats = {} as Record<Paint, THREE.MeshLambertMaterial>
   private readonly tiles: Tile[] = []
   private readonly worker = new Worker(new URL('./city.worker.ts', import.meta.url), { type: 'module' })
   private buildings!: ArrayBuffer
   private busy = 0
   private modelled: [tile: number, n: number][] = []
-  private readonly flats: { x: number; z: number; pos: THREE.InterleavedBuffer; road: THREE.Mesh; line?: THREE.LineSegments; walk?: THREE.Mesh }[] = []
+  private readonly flats: { x: number; z: number; road: THREE.Mesh; line?: THREE.LineSegments; walk?: THREE.Mesh }[] = []
   private readonly roofLine: THREE.LineBasicMaterial
   private readonly curbLine: THREE.LineBasicMaterial
-  private readonly trees: { x: number; z: number; mesh: THREE.InstancedMesh }[] = []
+  private readonly trees: Bit[] = []
+  /** Straight up, for everything that lies flat. */
+  private up?: THREE.InterleavedBufferAttribute
   private readonly c = new THREE.Color()
   works?: Works
   lines?: Lines
@@ -59,25 +76,40 @@ export class City {
     this.curbLine.color.copy(this.mats.curb.color); this.roofLine.color.copy(this.mats.block.color).multiplyScalar(0.62)
   }
 
-  async load(ready: () => void) {
-    const get = async (f: string) => { const r = await fetch(`/data/${f}?v=${__DATA__}`); if (!r.ok) throw new Error(`${f} ${r.status}`); return r }
-    const paintP = get('paint.bin').then(r => r.arrayBuffer()), treesP = get('trees.bin').then(r => r.arrayBuffer()), buildingsP = get('buildings.bin').then(r => r.arrayBuffer())
-    const worksP = get('works.json').then(r => r.json()), worksB = get('works.bin').then(r => r.arrayBuffer())
-    const [meta, ground] = await Promise.all([get('city.json').then(r => r.json() as Promise<Meta>), get('ground.bin').then(r => r.arrayBuffer())])
-    this.ground(meta, ground)
-    this.works = new Works(await worksP, await worksB, this.night); this.group.add(this.works.group)
-    ready()
-    this.buildings = await buildingsP
-    this.modelled = meta.modelled
+  /** What the first picture needs: the ground, and what is built above and below it. */
+  async load() {
+    const [g, w] = await Promise.all([load('ground'), load('works')])
+    this.ground(g); this.works = new Works(w, this.night); this.group.add(this.works.group)
+  }
+  /** Set from outside: gets a shape ready to be drawn before it is added, so that its first showing does not hold up the picture. */
+  prepare = async (_: THREE.Object3D) => {}
+  /** One of each thing that comes later, and what casts its shadow. */
+  samples() {
+    const flat = (...own: string[]) => { const g = new THREE.BufferGeometry(); for (const k of ['position', 'normal', ...own]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(12), k === 'position' || k === 'normal' || k === 'color' ? 3 : 4)); return g }
+    const looks = new THREE.Group(), shadows = new THREE.Group()
+    for (const [m, ...own] of [[this.mats.base], [this.mats.water], [this.mats.block], [this.unitMat, 'color'], [this.ledgeMat], [this.mats.tree, 'color']] as [THREE.Material, ...string[]][]) { const o = new THREE.Mesh(flat(...own), m); o.receiveShadow = m !== this.mats.tree; o.castShadow = true; looks.add(o) }
+    looks.add(new THREE.LineSegments(flat(), this.roofLine), new THREE.LineSegments(flat(), this.curbLine)); shadows.add(new THREE.Mesh(flat(), this.depth), new THREE.Mesh(flat('color'), this.treeDepth))
+    return { looks, shadows }
+  }
+  /** The rest, most telling first. Each part appears when it is there. */
+  async fill(next: () => void) {
+    const b = await load('buildings'), meta = this.meta, trees = load('trees'), paint = load('paint'); paint.catch(() => {}); next()
+    this.buildings = b; this.modelled = meta.modelled
     for (const spec of meta.buildings.tiles) this.tiles.push({ x: spec[0], z: spec[1], asked: false, roofs: 0, all: 0, spec })
     this.worker.onmessage = e => ('lines' in e.data ? this.outlined(e.data) : this.built(e.data))
-    this.flats.forEach((f, key) => { const pos = new Int16Array(f.pos.count * 2), idx = (f.road.geometry.index!.array as Uint32Array).slice(); for (let i = 0; i < f.pos.count; i++) { pos[2 * i] = f.pos.array[4 * i]; pos[2 * i + 1] = f.pos.array[4 * i + 2] } this.worker.postMessage({ key, pos, idx }, [pos.buffer, idx.buffer]) })
-    this.plant(new Int16Array(await treesP)); this.lines = new Lines(new Float32Array(await paintP), this.night); this.group.add(this.lines.group)
+    this.plant(await trees)
+    const lines = new Lines(await paint, this.night); await this.prepare(lines.group); this.group.add(lines.group); this.lines = lines
+    // Pavements and kerbs are drawn from the outline of the streets.
+    for (const [key, c] of this.outlines.entries()) this.worker.postMessage({ key, ...c }, [c.pos.buffer, c.idx.buffer])
+    this.outlines.length = 0
   }
+  private meta!: Meta
+  private readonly outlines: { pos: Int16Array<ArrayBuffer>; idx: Uint32Array<ArrayBuffer> }[] = []
 
   /** Streams tiles nearest first, and draws only roofs where walls are too small to see. */
   update(target: THREE.Vector3, dist: number, tier: Tier, seconds: number) {
-    this.focus.value.set(target.x, target.y, target.z, this.focus.value.w); this.time.value = seconds; this.grow.value = 1 - THREE.MathUtils.smoothstep(dist, 700, 1050)
+    this.focus.value.set(target.x, target.y, target.z, this.focus.value.w); this.time.value = seconds; this.grow.value = 1 - THREE.MathUtils.smoothstep(dist, ...tier.grow)
+    const roofs = this.reach.roofs.value = Math.min(tier.roofs, dist * 1.2 + 260), ledges = this.reach.balconies.value = Math.min(tier.balconies, dist * 1.1 + 260), grown = this.grow.value > 0
     const range = tier.range + dist * 1.6
     let best: Tile | undefined, bd = Infinity
     for (const t of this.tiles) {
@@ -86,16 +118,18 @@ export class City {
         t.mesh.visible = d < range + 700
         t.mesh.geometry.setDrawRange(0, d < tier.walls + dist * 0.9 && dist < 9000 ? t.all : t.roofs)
         t.mesh.children[0].visible = dist < 2600 && d < dist * 1.5 + 900
-        if (t.props) t.props.visible = this.grow.value > 0 && d < dist * 1.2 + 900
-        for (const o of t.outer ?? []) o.mesh.visible = this.grow.value > 0 && Math.hypot(o.x - target.x, o.z - target.z) < Math.min(tier.balconies, dist * 1.1 + 260)
+        t.small!.visible = grown && d < Math.max(roofs, ledges) + 900
+        if (!t.small!.visible) continue
+        for (const o of t.props ?? []) { const q = Math.hypot(o.x - target.x, o.z - target.z); o.mesh.visible = q < roofs + 190; if (o.near) o.mesh.geometry = dist < 260 && q < 420 ? o.near : o.far! }
+        for (const o of t.outer ?? []) o.mesh.visible = Math.hypot(o.x - target.x, o.z - target.z) < ledges + 190
       } else if (!t.asked && d < range && d < bd) { best = t; bd = d }
     }
     while (best && this.busy < 3) { this.ask(best); best = this.tiles.filter(t => !t.asked).sort((a, b) => Math.hypot(a.x - target.x, a.z - target.z) - Math.hypot(b.x - target.x, b.z - target.z)).find(t => Math.hypot(t.x - target.x, t.z - target.z) < range) }
     for (const f of this.flats) { const near = Math.hypot(f.x - target.x, f.z - target.z) < dist * 2 + 2600; if (f.line) f.line.visible = near && dist < 6500; if (f.walk) f.walk.visible = near && dist < 2400 }
     this.works?.update(target, dist); this.lines?.update(target, dist)
     for (const t of this.trees) {
-      const d = Math.hypot(t.x - target.x, t.z - target.z), near = dist < 700 && d < 700 && tier.name !== 'low'
-      t.mesh.visible = dist < 4200 && d < tier.trees + dist * 0.7; t.mesh.geometry = near ? this.leafy : this.simple
+      const d = Math.hypot(t.x - target.x, t.z - target.z)
+      t.mesh.visible = dist < 4200 && d < tier.trees + dist * 0.7; t.mesh.geometry = dist < tier.leafy && d < tier.leafy + 160 ? t.near! : t.far!
     }
   }
   /** True when a tall building stands between the camera and a point on the ground. */
@@ -118,7 +152,7 @@ export class City {
     t.asked = true; this.busy++
     const key = this.tiles.indexOf(t); this.worker.postMessage({ key, buf, count, points, skip: this.modelled.filter(m => m[0] === key).map(m => m[1]) }, [buf])
   }
-  private built(d: { key: number; pos: Int16Array; nor: Int8Array; index: Uint32Array; roofs: number; towers: number[]; edges: Uint32Array; props: Float32Array; face: Int16Array; outer: Float32Array; cells: number[] }) {
+  private built(d: { key: number; pos: Int16Array; nor: Int8Array; index: Uint32Array; roofs: number; towers: number[]; edges: Uint32Array; props: Float32Array; tops: number[]; face: Int16Array; outer: Float32Array; cells: number[] }) {
     this.busy--
     const t = this.tiles[d.key], g = new THREE.BufferGeometry()
     const p = new THREE.InterleavedBuffer(d.pos, 4), n = new THREE.InterleavedBuffer(d.nor, 4)
@@ -133,49 +167,60 @@ export class City {
     m.castShadow = m.receiveShadow = true; m.updateMatrixWorld(); m.matrixAutoUpdate = false
     m.customDepthMaterial = this.depth
     const eg = new THREE.BufferGeometry(); eg.setAttribute('position', g.attributes.position); eg.setAttribute('top', g.attributes.top); eg.setIndex(new THREE.BufferAttribute(d.edges, 1)); eg.boundingSphere = g.boundingSphere
-    const el = new THREE.LineSegments(eg, this.roofLine); el.renderOrder = 10.2; m.add(el); el.updateMatrixWorld()
+    const el = new THREE.LineSegments(eg, this.roofLine); el.renderOrder = 10.2; m.add(el); el.updateMatrixWorld(); el.matrixAutoUpdate = false; release(eg); release(g)
     for (let i = 0; i < d.towers.length; i += 4) this.towers.push([d.towers[i] + t.x, d.towers[i + 1] + t.z, d.towers[i + 2], d.towers[i + 3]])
-    if (d.props.length) { const p = this.rooftop(d.props); p.position.set(t.x, 0, t.z); p.updateMatrixWorld(); p.matrixAutoUpdate = false; p.visible = false; t.props = p; this.group.add(p) }
+    t.small = new THREE.Group(); t.small.visible = false; this.group.add(t.small)
+    t.props = this.rooftop(d.props, d.tops, t)
     t.outer = this.balconies(d.outer, d.cells, t)
     t.mesh = m; t.roofs = d.roofs; t.all = d.index.length
     this.group.add(m)
   }
 
-  /** A solar water heater (glass panel tipped to the south, white tank along its top) and a stair head, as one shape whose unused half folds away. */
-  private readonly unit = (() => {
-    const part = (g: THREE.BufferGeometry, kind: number, color: string) => {
-      const n = g.attributes.position.count, c = new THREE.Color(color), col = new Float32Array(n * 3), k = new Float32Array(n).fill(kind)
+  /** A solar water heater (glass panel tipped to the south, white tank along its top), the same with fewer sides for further off, and a stair head. */
+  private readonly units = (() => {
+    const part = (g: THREE.BufferGeometry, color: string) => {
+      const n = g.attributes.position.count, c = new THREE.Color(color), col = new Float32Array(n * 3)
       for (let i = 0; i < n; i++) c.toArray(col, i * 3)
-      g.deleteAttribute('uv'); g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.setAttribute('kind', new THREE.BufferAttribute(k, 1)); return g
+      g.deleteAttribute('uv'); g.setAttribute('color', new THREE.BufferAttribute(col, 3)); return g
     }
-    return mergeGeometries([
-      part(new THREE.BoxGeometry(2.1, 0.12, 1.5).rotateX(0.62).translate(0, 0.62, 0.35), 0, '#33425c'),
-      part(new THREE.BoxGeometry(2.24, 0.08, 1.62).rotateX(0.62).translate(0, 0.56, 0.33), 0, '#c9ccd0'),
-      part(new THREE.CylinderGeometry(0.36, 0.36, 1.9, 10).rotateZ(Math.PI / 2).translate(0, 1.42, -0.5), 0, '#f7f7f5'),
-      part(new THREE.BoxGeometry(0.1, 1.2, 0.1).translate(0.7, 0.6, -0.5), 0, '#9da1a6'), part(new THREE.BoxGeometry(0.1, 1.2, 0.1).translate(-0.7, 0.6, -0.5), 0, '#9da1a6'),
-      part(new THREE.PlaneGeometry(2.8, 2.4).rotateX(-Math.PI / 2).translate(0.1, 0.09, 0.2), 0, '#a5a199'),
-      part(new THREE.BoxGeometry(4.4, 2.1, 3).translate(0, 1.05, 0), 1, '#dedcd7'), part(new THREE.BoxGeometry(4.7, 0.2, 3.3).translate(0, 2.2, 0), 1, '#efeeea'),
-      part(new THREE.BoxGeometry(1, 1.7, 0.08).translate(0.9, 0.86, 1.52), 1, '#77808c'),
-    ])
+    const box = (x: number, y: number, z: number) => new THREE.BoxGeometry(x, y, z), flat = (x: number, z: number) => new THREE.PlaneGeometry(x, z).rotateX(-Math.PI / 2), pad = () => part(flat(2.8, 2.4).translate(0.1, 0.09, 0.2), '#a5a199')
+    return {
+      near: mergeGeometries([
+        part(box(2.1, 0.12, 1.5).rotateX(0.62).translate(0, 0.62, 0.35), '#33425c'), part(box(2.24, 0.08, 1.62).rotateX(0.62).translate(0, 0.56, 0.33), '#c9ccd0'),
+        part(new THREE.CylinderGeometry(0.36, 0.36, 1.9, 10).rotateZ(Math.PI / 2).translate(0, 1.42, -0.5), '#f7f7f5'),
+        part(box(0.1, 1.2, 0.1).translate(0.7, 0.6, -0.5), '#9da1a6'), part(box(0.1, 1.2, 0.1).translate(-0.7, 0.6, -0.5), '#9da1a6'), pad(),
+      ]),
+      far: mergeGeometries([
+        part(flat(2.24, 1.62).rotateX(0.62).translate(0, 0.6, 0.34), '#c9ccd0'), part(flat(2.1, 1.5).rotateX(0.62).translate(0, 0.68, 0.35), '#33425c'),
+        part(new THREE.CylinderGeometry(0.38, 0.38, 1.9, 5, 1, true).rotateZ(Math.PI / 2).translate(0, 1.42, -0.5), '#f7f7f5'), pad(),
+      ]),
+      stair: mergeGeometries([part(box(4.4, 2.1, 3).translate(0, 1.05, 0), '#dedcd7'), part(box(4.7, 0.2, 3.3).translate(0, 2.2, 0), '#efeeea'), part(box(1, 1.7, 0.08).translate(0.9, 0.86, 1.52), '#77808c')]),
+    }
   })()
   private readonly unitMat = (() => {
     const m = new THREE.MeshLambertMaterial({ vertexColors: true })
     m.onBeforeCompile = s => {
-      s.uniforms.night = this.night; s.uniforms.grow = this.grow
+      Object.assign(s.uniforms, { night: this.night, grow: this.grow, reach: this.reach.roofs, focus: this.focus })
       const turn = 'float ca = cos(spot.w), sa = sin(spot.w);'
-      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 spot; attribute vec2 sort; attribute float kind; ${HEIGHT}`)
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 spot; attribute float size; ${SEEN} ${HEIGHT}`)
         .replace('#include <beginnormal_vertex>', `${turn}\nvec3 objectNormal = vec3(ca * normal.x - sa * normal.z, normal.y, sa * normal.x + ca * normal.z);`)
-        .replace('#include <begin_vertex>', `vec3 q = position * sort.y * step(abs(kind - sort.x), 0.5);\nvec3 transformed = vec3(ca * q.x - sa * q.z + spot.x, q.y + cityHeight(spot.z) - 0.75, sa * q.x + ca * q.z + spot.y);`)
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float night, grow;').replace('#include <color_fragment>', `#include <color_fragment>\n${FADE}\ndiffuseColor.rgb *= mix(vec3(1.0), vec3(0.36, 0.40, 0.48), night);`)
+        .replace('#include <begin_vertex>', `${seen}\nvec3 q = position * size * step(0.001, vSeen);\nvec3 transformed = vec3(ca * q.x - sa * q.z + spot.x, q.y + cityHeight(spot.z) - 0.75, sa * q.x + ca * q.z + spot.y);`)
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float night; varying float vSeen;').replace('#include <color_fragment>', `#include <color_fragment>\n${FADE}\ndiffuseColor.rgb *= mix(vec3(1.0), vec3(0.36, 0.40, 0.48), night);`)
     }
     return m
   })()
-  private rooftop(props: Float32Array) {
-    const g = new THREE.InstancedBufferGeometry(), b = new THREE.InstancedInterleavedBuffer(props, 6)
-    g.setIndex(this.unit.index); for (const k of ['position', 'normal', 'color', 'kind']) g.setAttribute(k, this.unit.attributes[k])
-    g.setAttribute('spot', new THREE.InterleavedBufferAttribute(b, 4, 0)); g.setAttribute('sort', new THREE.InterleavedBufferAttribute(b, 2, 4))
-    g.instanceCount = props.length / 6; g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 820)
-    const m = new THREE.Mesh(g, this.unitMat); m.renderOrder = 10.3; m.receiveShadow = true; return m
+  private rooftop(props: Float32Array, cells: number[], t: Tile) {
+    const all = new THREE.InstancedInterleavedBuffer(props, 6), out: Bit[] = []
+    for (let c = 0; c < 32; c++) {
+      const from = cells[c], n = cells[c + 1] - from
+      if (!n) continue
+      const [ox, oz] = square(c % 16), spot = new THREE.InterleavedBufferAttribute(all, 4, from * 6), size = new THREE.InterleavedBufferAttribute(all, 1, from * 6 + 5), ball = new THREE.Sphere(new THREE.Vector3(ox, 0, oz), 260)
+      const shape = (u: THREE.BufferGeometry) => { const g = new THREE.InstancedBufferGeometry(); g.setIndex(u.index); for (const k of ['position', 'normal', 'color']) g.setAttribute(k, u.attributes[k]); g.setAttribute('spot', spot); g.setAttribute('size', size); g.instanceCount = n; g.boundingSphere = ball; return g }
+      const near = c < 16 ? shape(this.units.near) : undefined, far = shape(c < 16 ? this.units.far : this.units.stair), m = new THREE.Mesh(far, this.unitMat)
+      m.position.set(t.x, 0, t.z); m.updateMatrixWorld(); m.matrixAutoUpdate = false; m.renderOrder = 10.3; m.receiveShadow = true; m.visible = false; t.small!.add(m); out.push({ x: t.x + ox, z: t.z + oz, mesh: m, near, far })
+    }
+    all.onUpload(() => { all.array = NONE })
+    return out
   }
 
   /** A balcony (floor, three sides of its parapet) or an awning (sloped cloth and its valance), a metre wide and deep, folding away the one not asked for. */
@@ -194,15 +239,15 @@ export class City {
   private readonly ledgeMat = (() => {
     const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide })
     m.onBeforeCompile = s => {
-      s.uniforms.night = this.night; s.uniforms.grow = this.grow
-      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 spot, size; attribute vec2 part; varying vec4 vLook; ${HEIGHT}\n${COAT}\n${AWNING}`)
+      Object.assign(s.uniforms, { night: this.night, grow: this.grow, reach: this.reach.balconies, focus: this.focus })
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${SEEN} attribute vec4 spot, size; attribute vec2 part; varying vec4 vLook; ${HEIGHT}\n${COAT}\n${AWNING}`)
         .replace('#include <beginnormal_vertex>', 'float ca = cos(spot.w), sa = sin(spot.w);\nvec3 objectNormal = vec3(ca * normal.x - sa * normal.z, normal.y, sa * normal.x + ca * normal.z);')
         .replace('#include <begin_vertex>', `float code = floor(size.w), sort = step(0.25, size.w - code), kind = mod(code, 8.0), seed = floor(code / 32.0);
-float k = cityHeight(size.z) / size.z;
-vec3 q = vec3(position.x * size.y, position.y * k, position.z * size.x) * step(abs(part.x - sort), 0.5);
+float k = cityHeight(size.z) / size.z; ${seen}
+vec3 q = vec3(position.x * size.y, position.y * k, position.z * size.x) * step(abs(part.x - sort), 0.5) * step(0.001, vSeen);
 vec3 transformed = vec3(ca * q.x - sa * q.z + spot.x, q.y + spot.z * k, sa * q.x + ca * q.z + spot.y);
 vLook = vec4(sort > 0.5 ? cloth(h11(seed * 7.0 + floor(dot(spot.xy, vec2(0.21, 0.17))))) : coat(kind, seed) * (part.y < 0.5 ? 0.8 : 1.05), part.y > 1.5 ? position.z * size.x : 1e3);`)
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float night, grow; varying vec4 vLook;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float night; varying float vSeen; varying vec4 vLook;')
         .replace('#include <color_fragment>', `#include <color_fragment>
 ${FADE}
 if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fract(vLook.w * 1.3)) * step(fract(vLook.r * 31.0), 0.5)) * mix(1.0, 0.5, night); else diffuseColor.rgb *= vLook.rgb;`)
@@ -210,15 +255,16 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
     return m
   })()
   private balconies(data: Float32Array, cells: number[], t: Tile) {
-    const all = new THREE.InstancedInterleavedBuffer(data, 8), out: { x: number; z: number; mesh: THREE.Mesh }[] = []
+    const all = new THREE.InstancedInterleavedBuffer(data, 8), out: Bit[] = []
     for (let c = 0; c < 16; c++) {
       const from = cells[c], n = cells[c + 1] - from
       if (!n) continue
       const g = new THREE.InstancedBufferGeometry(); g.setIndex(this.ledge.index); for (const k of ['position', 'normal', 'part']) g.setAttribute(k, this.ledge.attributes[k])
       g.setAttribute('spot', new THREE.InterleavedBufferAttribute(all, 4, from * 8)); g.setAttribute('size', new THREE.InterleavedBufferAttribute(all, 4, from * 8 + 4)); g.instanceCount = n
-      const ox = (Math.floor(c / 4) - 1.5) * 250, oz = (c % 4 - 1.5) * 250; g.boundingSphere = new THREE.Sphere(new THREE.Vector3(ox, 0, oz), 260)
-      const m = new THREE.Mesh(g, this.ledgeMat); m.position.set(t.x, 0, t.z); m.updateMatrixWorld(); m.matrixAutoUpdate = false; m.renderOrder = 10.05; m.receiveShadow = true; m.visible = false; this.group.add(m); out.push({ x: t.x + ox, z: t.z + oz, mesh: m })
+      const [ox, oz] = square(c); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(ox, 0, oz), 260)
+      const m = new THREE.Mesh(g, this.ledgeMat); m.position.set(t.x, 0, t.z); m.updateMatrixWorld(); m.matrixAutoUpdate = false; m.renderOrder = 10.05; m.receiveShadow = true; m.visible = false; t.small!.add(m); out.push({ x: t.x + ox, z: t.z + oz, mesh: m })
     }
+    all.onUpload(() => { all.array = NONE })
     return out
   }
 
@@ -232,13 +278,14 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
   private outlined(d: { key: number; lines: Uint32Array; walk: { p: Int16Array; idx: Uint32Array } }) {
     const f = this.flats[d.key], g = new THREE.BufferGeometry()
     g.setAttribute('position', f.road.geometry.attributes.position); g.setIndex(new THREE.BufferAttribute(d.lines, 1)); g.boundingSphere = f.road.geometry.boundingSphere
-    f.line = new THREE.LineSegments(g, this.curbLine); f.line.scale.setScalar(0.1); f.line.position.set(f.x, 0, f.z); f.line.renderOrder = f.road.renderOrder + 0.5; f.line.visible = false; this.group.add(f.line)
-    const w = new THREE.BufferGeometry(), up = new Int8Array(d.walk.p.length); for (let i = 1; i < up.length; i += 4) up[i] = 127
-    w.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(d.walk.p, 4), 3, 0)); w.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(up, 4), 3, 0, true)); w.setIndex(new THREE.BufferAttribute(d.walk.idx, 1)); w.boundingSphere = g.boundingSphere
-    f.walk = new THREE.Mesh(w, this.mats.walk); f.walk.scale.setScalar(0.1); f.walk.position.copy(f.line.position); f.walk.renderOrder = 5.75; f.walk.receiveShadow = true; f.walk.visible = false; this.group.add(f.walk)
+    f.line = new THREE.LineSegments(g, this.curbLine); f.line.scale.setScalar(0.1); f.line.position.set(f.x, 0, f.z); f.line.renderOrder = f.road.renderOrder + 0.5; f.line.visible = false; f.line.updateMatrixWorld(); f.line.matrixAutoUpdate = false; this.group.add(f.line)
+    const w = new THREE.BufferGeometry()
+    w.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(d.walk.p, 4), 3, 0)); w.setAttribute('normal', this.flat(d.walk.p.length / 4)); w.setIndex(new THREE.BufferAttribute(d.walk.idx, 1)); w.boundingSphere = g.boundingSphere
+    f.walk = new THREE.Mesh(w, this.mats.walk); f.walk.scale.setScalar(0.1); f.walk.position.copy(f.line.position); f.walk.renderOrder = 5.75; f.walk.receiveShadow = true; f.walk.visible = false; f.walk.updateMatrixWorld(); f.walk.matrixAutoUpdate = false; this.group.add(f.walk); release(g); release(w)
   }
 
-  private ground(meta: Meta, buf: ArrayBuffer) {
+  private ground(d: Data['ground']) {
+    const meta = this.meta = d.meta as unknown as Meta; this.flat(d.most)
     // Flat layers are painted in order with no depth, then one invisible plane writes the ground's depth.
     const plane = (mat: THREE.Material, order: number) => {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(160000, 160000).rotateX(-Math.PI / 2), mat)
@@ -265,38 +312,33 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
     const fade = new THREE.ShaderMaterial({
       uniforms: { haze: { value: this.haze }, solid: { value: 0 } }, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
       vertexShader: 'attribute float s; varying float v; void main(){ v = s; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'uniform vec3 haze; varying float v; void main(){ gl_FragColor = vec4(haze, smoothstep(0.0, 1.0, v)); }',
+      fragmentShader: finish('uniform vec3 haze; varying float v; void main(){ gl_FragColor = vec4(haze, smoothstep(0.0, 1.0, v)); }'), toneMapped: false,
     })
     for (const g of [ring(inner(1500), inner(60)), (() => { const h = ring(inner(60), inner(-90000)); (h.attributes.s.array as Float32Array).fill(1); return h })()]) {
       const m = new THREE.Mesh(g, fade); m.frustumCulled = false; m.renderOrder = 15; this.group.add(m)
     }
-    ;(['water', 'sand', 'paving', 'site', 'park', 'turf', 'court', 'lot', 'ballast', 'road', 'bed'] as const).forEach((k, i) => {
-      for (const [ox, oz, verts, idx, at] of meta.ground[k]) {
-        const src = new Int16Array(buf.slice(at, at + verts * 4)), pos = new Int16Array(verts * 4), nor = new Int8Array(verts * 4)
-        for (let v = 0; v < verts; v++) { pos[v * 4] = src[v * 2]; pos[v * 4 + 2] = src[v * 2 + 1]; nor[v * 4 + 1] = 127 }
-        const g = new THREE.BufferGeometry()
-        const ib = new THREE.InterleavedBuffer(pos, 4)
-        g.setAttribute('position', new THREE.InterleavedBufferAttribute(ib, 3, 0))
-        g.setAttribute('normal', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(nor, 4), 3, 0, true))
-        g.setIndex(new THREE.BufferAttribute(new Uint32Array(buf.slice(at + verts * 4, at + verts * 4 + idx * 4)), 1))
-        g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), meta.groundSize * 7.2)
-        const m = new THREE.Mesh(g, this.mats[k])
-        m.scale.setScalar(0.1); m.position.set(ox, 0, oz); m.renderOrder = 2 + i / 2; m.receiveShadow = true
-        if (k === 'road') this.flats.push({ x: ox, z: oz, pos: ib, road: m })
-        m.updateMatrixWorld(); m.matrixAutoUpdate = false
-        this.group.add(m)
-      }
-    })
+    const order = ['water', 'sand', 'paving', 'site', 'park', 'turf', 'court', 'lot', 'ballast', 'road', 'bed']
+    for (const { layer, x, z, pos, idx } of d.parts) {
+      const g = new THREE.BufferGeometry(), road = layer === 'road'
+      g.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(pos as Int16Array<ArrayBuffer>, 4), 3, 0)); g.setAttribute('normal', this.flat(0)); g.setIndex(new THREE.BufferAttribute(idx, 1))
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), meta.groundSize * 7.2)
+      const m = new THREE.Mesh(g, this.mats[layer as Paint])
+      m.scale.setScalar(0.1); m.position.set(x, 0, z); m.renderOrder = 2 + order.indexOf(layer) / 2; m.receiveShadow = true
+      if (road) { const p = pos as Int16Array, flat = new Int16Array(p.length / 2); for (let i = 0; i < flat.length / 2; i++) { flat[2 * i] = p[4 * i]; flat[2 * i + 1] = p[4 * i + 2] } this.flats.push({ x, z, road: m }); this.outlines.push({ pos: flat, idx: idx.slice() }) }
+      m.updateMatrixWorld(); m.matrixAutoUpdate = false; release(g); this.group.add(m)
+    }
+    // Sea, haze and the base plane never move either.
+    for (const o of this.group.children) { o.updateMatrixWorld(); o.matrixAutoUpdate = false }
+  }
+  /** One list of upward normals serves every flat shape that is no longer than it. */
+  private flat(n: number) {
+    if (this.up && this.up.data.count >= n) return this.up
+    const a = new Int8Array(n * 4); for (let i = 1; i < a.length; i += 4) a[i] = 127
+    return this.up = new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(a, 4), 3, 0, true)
   }
 
   /** Tree crowns at their surveyed places and sizes: a trunk and rounded foliage near the camera, one plain shape further off. */
-  private plant(t: Int16Array) {
-    const size = 600, cells = new Map<string, number[]>()
-    for (let i = 0; i < t.length; i += 3) {
-      const x = t[i] / 2, z = t[i + 1] / 2, k = `${Math.floor(x / size)},${Math.floor(z / size)}`
-      let c = cells.get(k); if (!c) cells.set(k, c = [])
-      c.push(x, z, t[i + 2] / 100)
-    }
+  private plant(cells: Data['trees']) {
     const shade = (g: THREE.BufferGeometry, low: number, high: number) => {
       const p = g.attributes.position, c = new Float32Array(p.count * 3); g.deleteAttribute('uv')
       for (let i = 0; i < p.count; i++) { const v = low + (high - low) * Math.min(1, Math.max(0, (p.getY(i) - 0.7) / 1.8)); c.set([v, v, v], i * 3) }
@@ -305,29 +347,30 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
     const trunk = new THREE.CylinderGeometry(0.07, 0.1, 1.1, 5, 1, true).translate(0, 0.5, 0).toNonIndexed(); trunk.deleteAttribute('uv')
     trunk.setAttribute('color', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 3).map((_, i) => [1.05, 0.66, 0.62][i % 3]), 3))
     // Unit crown radius; foliage from half a radius up.
-    this.leafy = mergeGeometries([shade(new THREE.IcosahedronGeometry(0.82, 1).scale(1, 0.86, 1).translate(0.1, 1.45, 0.06), 0.72, 1.12), shade(new THREE.IcosahedronGeometry(0.6, 1).scale(1, 0.85, 1).translate(-0.42, 1.22, -0.22), 0.7, 1.05), shade(new THREE.IcosahedronGeometry(0.52, 1).scale(1, 0.85, 1).translate(0.3, 1.1, 0.45), 0.68, 1.0), trunk])
+    const fine = this.plainTrees ? 0 : 1, round = (g: THREE.BufferGeometry) => { if (!fine) { const p = g.attributes.position, n = g.attributes.normal; for (let i = 0; i < p.count; i++) { const l = Math.hypot(p.getX(i), p.getY(i), p.getZ(i)); n.setXYZ(i, p.getX(i) / l, p.getY(i) / l, p.getZ(i) / l) } } return g }
+    const leafy = mergeGeometries([shade(new THREE.IcosahedronGeometry(0.82, 1).scale(1, 0.86, 1).translate(0.1, 1.45, 0.06), 0.72, 1.12), shade(round(new THREE.IcosahedronGeometry(0.6, fine)).scale(1, 0.85, 1).translate(-0.42, 1.22, -0.22), 0.7, 1.05), shade(round(new THREE.IcosahedronGeometry(0.52, fine)).scale(1, 0.85, 1).translate(0.3, 1.1, 0.45), 0.68, 1.0), trunk])
     const ball = new THREE.IcosahedronGeometry(0.98, 0), bp = ball.attributes.position, bn = ball.attributes.normal
     for (let i = 0; i < bp.count; i++) { const l = Math.hypot(bp.getX(i), bp.getY(i), bp.getZ(i)); bn.setXYZ(i, bp.getX(i) / l, bp.getY(i) / l, bp.getZ(i) / l) }
-    this.simple = shade(ball.scale(1, 0.95, 1).translate(0, 1.2, 0), 0.72, 1.08)
-    const o = new THREE.Object3D()
-    for (const [k, pts] of cells) {
-      const [cx, cz] = k.split(',').map(v => (Number(v) + 0.5) * size), m = new THREE.InstancedMesh(this.simple, this.mats.tree, pts.length / 3)
-      for (let i = 0; i < pts.length; i += 3) {
-        const r = (Math.abs(Math.sin(pts[i] * 12.9898 + pts[i + 1] * 78.233)) * 43758.5) % 1, w = pts[i + 2]
-        o.position.set(pts[i], 0, pts[i + 1]); o.rotation.y = r * 6.28; o.scale.set(w, (1.1 + w * 0.62) * (0.88 + r * 0.24), w); o.updateMatrix(); m.setMatrixAt(i / 3, o.matrix)
-        m.setColorAt(i / 3, this.c.setRGB(0.80 + r * 0.42, 0.84 + r * 0.32, 0.74 + ((r * 7) % 1) * 0.36))
-      }
-      m.castShadow = true; m.renderOrder = 11; m.visible = false; m.computeBoundingSphere()
-      this.trees.push({ x: cx, z: cz, mesh: m }); this.group.add(m)
+    const simple = shade(ball.scale(1, 0.95, 1).translate(0, 1.2, 0), 0.72, 1.08)
+    for (const { x, z, spot } of cells) {
+      const at = new THREE.InstancedBufferAttribute(spot, 4), ball = new THREE.Sphere(new THREE.Vector3(0, 4, 0), 300)
+      const shape = (u: THREE.BufferGeometry) => { const g = new THREE.InstancedBufferGeometry(); for (const n of ['position', 'normal', 'color']) g.setAttribute(n, u.attributes[n]); g.setAttribute('spot', at); g.instanceCount = spot.length / 4; g.boundingSphere = ball; return g }
+      const near = shape(leafy), far = shape(simple), m = new THREE.Mesh(far, this.mats.tree)
+      m.position.set(x, 0, z); m.updateMatrixWorld(); m.matrixAutoUpdate = false; m.castShadow = true; m.renderOrder = 11; m.visible = false; m.customDepthMaterial = this.treeDepth
+      at.onUpload(() => { at.array = NONE }); this.trees.push({ x, z, mesh: m, near, far }); this.group.add(m)
     }
   }
-  private leafy!: THREE.BufferGeometry
-  private simple!: THREE.BufferGeometry
+  /** Fewer sides on every tree, for phones. Set before loading. */
+  plainTrees = false
+  private readonly treeDepth = (() => { const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.BasicDepthPacking, side: THREE.BackSide }); m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${CROWN}`).replace('#include <begin_vertex>', PLANTED) }; return m })()
 
   private material(k: Paint) {
     const m = new THREE.MeshLambertMaterial({ color: DAY[k] })
     if (k !== 'block' && k !== 'tree') { m.depthTest = false; m.depthWrite = false }
-    if (k === 'tree') m.vertexColors = true
+    if (k === 'tree') {
+      m.vertexColors = true
+      m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${CROWN}`).replace('#include <beginnormal_vertex>', 'vec3 objectNormal = turned(normal / crown());').replace('#include <begin_vertex>', PLANTED).replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= vec3(0.80 + spot.w * 0.42, 0.84 + spot.w * 0.32, 0.74 + fract(spot.w * 7.0) * 0.36);') }
+    }
     if (k === 'block') m.side = THREE.DoubleSide
     if (k === 'block') m.onBeforeCompile = s => {
       s.uniforms.night = this.night

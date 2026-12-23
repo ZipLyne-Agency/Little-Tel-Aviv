@@ -11,7 +11,7 @@ import { lang, setLang, t } from './i18n.ts'
 import { applyLight, type Sky } from './light.ts'
 import { LiveFeed, type Vehicle } from './live.ts'
 import { Overlay, type Area, type Station, type StopDot, type Street } from './overlay.ts'
-import { firstTier, TIERS } from './quality.ts'
+import { firstTier, Governor, HANDHELD, handheld, pace, TIERS } from './quality.ts'
 import { FRAME, inFrame, Line, toX, toZ } from './shared/geo.ts'
 import { readRoutes, type RawRoute, type RawStop, type Route } from './shared/routes.ts'
 import { Ui, type Pick } from './ui.ts'
@@ -23,11 +23,16 @@ setLang(lang)
 const params = new URLSearchParams(location.search), calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const canvas = document.querySelector<HTMLCanvasElement>('#map')!
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: false })
-renderer.toneMapping = THREE.NoToneMapping
+// A phone draws straight to the screen, which its chip smooths for next to nothing. `?draw=` picks the other way.
+const phoneLike = handheld(), direct = params.has('draw') ? params.get('draw') === 'direct' : phoneLike, tiers = phoneLike ? HANDHELD : TIERS, idle = pace()
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: direct, powerPreference: 'high-performance', stencil: direct, depth: direct })
+renderer.toneMapping = direct ? THREE.NeutralToneMapping : THREE.NoToneMapping
+// Most shapes live only on the graphics chip. Should the browser take that back, the map starts over.
+canvas.addEventListener('webglcontextrestored', () => location.reload())
+renderer.debug.checkShaderErrors = import.meta.env.DEV
 renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false
 const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
-let tierIndex = firstTier(String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))), tier = TIERS[tierIndex], squeeze = 1
+const best = firstTier(tiers, String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))); let tier = tiers[best], squeeze = 1
 
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 1, 10, 60000)
 const sky: Sky = { night: 0, dir: new THREE.Vector3(0, 1, 0), haze: new THREE.Color('#dcdad6') }
@@ -36,6 +41,8 @@ scene.background = sky.haze
 const sun = new THREE.DirectionalLight(), hemi = new THREE.HemisphereLight()
 sun.shadow.normalBias = 1.2; sun.shadow.intensity = 0.8
 scene.add(sun, sun.target, hemi)
+// Everything in the scene is put in its place once. Only the sun is moved, by hand.
+scene.matrixWorldAutoUpdate = false; hemi.updateMatrixWorld()
 
 const controls = new MapControls(camera, canvas)
 controls.enableDamping = true; controls.dampingFactor = 0.09; controls.zoomToCursor = true; controls.zoomSpeed = 1.3; controls.rotateSpeed = 0.6
@@ -44,8 +51,15 @@ controls.listenToKeyEvents(canvas); controls.keyPanSpeed = 30
 
 // Picture
 
-let composer: EffectComposer, bloom: BloomEffect
+let composer: EffectComposer | undefined, bloom: BloomEffect | undefined
 function picture() {
+  if (!direct) compose()
+  renderer.shadowMap.enabled = sun.castShadow = tier.shadow > 0
+  sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.setScalar(tier.shadow || 1)
+  scene.traverse(o => { if (o instanceof THREE.Mesh && !Array.isArray(o.material)) o.material.needsUpdate = true })
+  resize()
+}
+function compose() {
   composer?.dispose()
   composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: tier.smooth && !tier.ao ? 4 : 0, stencilBuffer: true })
   const pass = new RenderPass(scene, camera); pass.clearPass.setClearFlags(true, true, true); composer.addPass(pass)
@@ -59,17 +73,19 @@ function picture() {
   const look = [new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL }), new VignetteEffect({ offset: 0.32, darkness: 0.28 })]
   composer.addPass(new EffectPass(camera, ...(tier.name === 'low' ? look : [bloom, ...look])))
   if (tier.ao) composer.addPass(new EffectPass(camera, new SMAAEffect()))
-  renderer.shadowMap.enabled = sun.castShadow = tier.shadow > 0
-  sun.shadow.map?.dispose(); sun.shadow.map = null; sun.shadow.mapSize.setScalar(tier.shadow || 1)
-  scene.traverse(o => { if (o instanceof THREE.Mesh && !Array.isArray(o.material)) o.material.needsUpdate = true })
-  resize()
+}
+/** Has the programs for a shape built in the background, so the picture does not stop when it first appears. */
+const small = new THREE.WebGLRenderTarget(1, 1)
+async function prepare(o: THREE.Object3D, shadow = false) {
+  renderer.setRenderTarget(shadow ? small : composer?.inputBuffer ?? null)
+  const done = renderer.compileAsync(o, camera, scene); renderer.setRenderTarget(null); await done
 }
 const labels = new Overlay(document.querySelector<HTMLCanvasElement>('#labels')!)
 let W = 1, H = 1
 function resize() {
   W = innerWidth; H = innerHeight
   const ratio = Math.min(devicePixelRatio, tier.ratio, Math.sqrt(tier.pixels / (W * H))) * squeeze
-  renderer.setPixelRatio(ratio); composer.setSize(W, H); labels.resize(W, H)
+  renderer.setPixelRatio(ratio); if (composer) composer.setSize(W, H); else renderer.setSize(W, H, false); labels.resize(W, H)
   // No further out than the whole Red Line.
   controls.maxDistance = Math.max(14500 / Math.min(W, 1.6 * H) * H, 14000) / (2 * Math.tan(16 * Math.PI / 180)) * 1.15
   camera.aspect = W / H; camera.updateProjectionMatrix(); frameShift(true)
@@ -81,7 +97,10 @@ const skyTime = () => clockAt ? Date.parse(`${new Date().toLocaleDateString('en-
 const city = new City(sky.haze), landmarks = new Landmarks(city.night)
 let shadowKey = ''
 function light() {
-  applyLight(skyTime(), sun, hemi, sky); city.setNight(sky.night); shadowKey = ''
+  applyLight(skyTime(), sun, hemi, sky)
+  // Drawn straight to the screen, the haze skips the tone curve everything else goes through, so it is given here.
+  if (direct) { const h = sky.haze, x = Math.min(h.r, h.g, h.b), o = x < 0.08 ? x - 6.25 * x * x : 0.04; h.setRGB(h.r - o, h.g - o, h.b - o) }
+  city.setNight(sky.night); shadowKey = ''
   document.documentElement.toggleAttribute('data-night', sky.night > 0.5)
   // Safari on iPhone paints the bars above and below the page from these two.
   const haze = `#${sky.haze.getHexString()}`
@@ -107,9 +126,12 @@ function fly(to: Partial<typeof flight.to>, time = 1.1) {
 let halts: Stations | undefined, following: string | undefined, picked: Pick | undefined, focus: ((v: Vehicle) => boolean) | undefined, ribbon: Ribbon | undefined, routeStops: { x: number; z: number; y: number }[] | undefined, stopTag: { x: number; z: number; y: number; name: string } | undefined, me: { x: number; z: number } | undefined, buses = true, before: ReturnType<typeof pose> | undefined, moved = false
 /** Slides the picture so what is selected sits in the middle of the area the panel leaves free. */
 const shift = { x: 0, y: 0 }
+let room: DOMRect | undefined, measured = 0
 function frameShift(now = false) {
-  const p = document.querySelector<HTMLElement>('.panel:not([hidden])'), r = p?.getBoundingClientRect(), phone = W <= 720
-  const x = r && !phone ? (lang === 'he' ? 1 : -1) * (r.width + 14) / 2 : 0, y = r && phone ? r.height / 2 - 40 : 0, k = now || calm ? 1 : 0.12
+  const hello = document.documentElement.hasAttribute('data-welcome'), phone = W <= 720
+  if (now || performance.now() > measured + 120) { measured = performance.now(); room = document.querySelector<HTMLElement>(hello ? '#welcome' : '.panel:not([hidden])')?.getBoundingClientRect() }
+  const r = room
+  const x = r && !phone && !hello ? (lang === 'he' ? 1 : -1) * (r.width + 14) / 2 : 0, y = r && hello ? r.height / 2 : r && phone ? r.height / 2 - 40 : 0, k = now || calm ? 1 : 0.12
   shift.x += (x - shift.x) * k; shift.y += (y - shift.y) * k
   if (Math.abs(shift.x) + Math.abs(shift.y) < 0.5) camera.clearViewOffset(); else camera.setViewOffset(W, H, shift.x, shift.y, W, H)
 }
@@ -117,6 +139,11 @@ function frameShift(now = false) {
 // Start
 
 async function start() {
+  // The ground and the vehicles are asked for first, together with the lines they run on. Everything else comes after the first picture.
+  city.plainTrees = phoneLike
+  light(); picture(); city.prepare = prepare
+  const fleet = new Fleet(city.night), ground = Promise.all([city.load(), fleet.load()]); ground.catch(() => {})
+  const samples = city.samples(), early = [prepare(samples.looks), prepare(samples.shadows, true), prepare(new Ribbon(new Float32Array([0, 0, 9, 0]), new Float32Array([0, 9]), new Float32Array(2), BUS).group)]
   const json = <T>(f: string) => fetch(`/data/${f}?v=${__DATA__}`).then(r => { if (!r.ok) throw new Error(f); return r.json() as Promise<T> })
   const [raw, lines, stops, streets, areas, kerb] = await Promise.all([json<RawRoute[]>('routes.json'), fetch(`/data/lines.bin?v=${__DATA__}`).then(r => r.arrayBuffer()), json<RawStop[]>('stops.json'), json<Street[]>('streets.json'), json<Area[]>('areas.json'), json<Kerb[]>('kerb.json'), document.fonts.load('600 14px "IBM Plex Sans Hebrew"', 'אA'), document.fonts.load('500 14px "IBM Plex Sans Hebrew"', 'אA')])
   const routes = readRoutes(raw, new Int16Array(lines)), railStops = new Set<number>(), floor = new Map<number, number>(), stations = new Map<string, Station>()
@@ -154,8 +181,10 @@ async function start() {
     painted.push(r.line)
   }
 
-  const feed = new LiveFeed(routes, () => {}), fleet = new Fleet(city.night), holes = new Holes()
-  scene.add(city.group, landmarks.group, fleet.group, holes.group, ...red.map(r => r.mesh), ...buried.map(r => r.mesh))
+  const mid = stationList.find(s => s.en === 'Yehudit') ?? stationList[0]
+  const feed = new LiveFeed(routes, () => {}), holes = new Holes()
+  feed.search = 3; feed.start()
+  scene.add(city.group, fleet.group, holes.group, ...red.map(r => r.mesh), ...buried.map(r => r.mesh))
 
   const ui = new Ui(document.querySelector('#ui')!, feed, stops, stationList, {
     select(p) {
@@ -194,6 +223,13 @@ async function start() {
     north() { fly({ a: 0 }, 0.5) },
     language() { labels.forget(); const p = picked; if (p?.kind === 'stop' && stopTag) stopTag.name = (lang === 'en' && stops[p.stops[0]][2]) || stops[p.stops[0]][1] },
     buses(on) { buses = on },
+    // A train in the open, on the move and with a way still to go shows a first-time rider the most.
+    ride() {
+      const all = [...feed.vehicles.values()].filter(v => v.alpha > 0.3), trains = all.filter(v => v.route.rail)
+      const cost = (v: Vehicle) => Math.hypot(v.x - mid.x, v.z - mid.z) + (v.speed > 2 ? 0 : 1500) + (v.y < -2 ? 6000 : 0) + (v.route.stops.at(-1)!.s - v.s < 2000 ? 9000 : 0)
+      const best = (trains.length ? trains : all).reduce<Vehicle | undefined>((a, v) => (!a || cost(v) < cost(a) ? v : a), undefined)
+      return best && { kind: 'vehicle', id: best.id }
+    },
   })
 
   /** Drops down beside the vehicle, looking along the way it is going. */
@@ -244,22 +280,24 @@ async function start() {
   })
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && picked) ui.open(undefined) })
 
-  light(); picture()
   // Opens over the middle of the line, close enough to see trains running.
-  const mid = stationList.find(s => s.en === 'Yehudit') ?? stationList[0], phone = W <= 720, home = { x: mid.x - 40, z: mid.z + 60, d: phone ? 940 : 980, p: 0.9, a: -0.42 }
+  const phone = W <= 720, home = { x: mid.x - 40, z: mid.z + 60, d: phone ? 940 : 980, p: 0.9, a: -0.42 }
   place({ ...home, d: calm ? home.d : 5200, p: calm ? home.p : 0.4, a: calm ? home.a : -0.05 }); if (!calm) fly(home, 3)
   addEventListener('resize', resize)
   setInterval(light, 60000)
-  await Promise.all([city.load(() => {}), fleet.load()])
-  feed.start(); void landmarks.load()
-  halts = new Stations(city.night, [...routes.values()].filter(r => r.rail && r.line.length > 15000).map(r => r.line), kerb, city.focus); scene.add(halts.group); void halts.load()
-  const parked = new Cars(city.night); scene.add(parked.group); void parked.load()
+  await ground; await Promise.all([...early, prepare(scene)])
+  const parked = new Cars(city.night)
+  halts = new Stations(city.night, [...routes.values()].filter(r => r.rail && r.line.length > 15000).map(r => r.line), kerb, city.focus); scene.add(parked.group)
+  const join = async (loaded: Promise<unknown>, o: THREE.Object3D) => { await loaded; await prepare(o); scene.add(o) }
+  void (async () => { let more: Promise<unknown> | undefined; await Promise.all([join(landmarks.load(), landmarks.group), city.fill(() => { more = Promise.all([join(halts!.load(), halts!.group), parked.load().then(() => prepare(parked.sample()))]); more.catch(() => {}) })]); await more })().catch(fatal)
 
   const hidden = (x: number, z: number) => city.hidden(camera.position, x, z) || landmarks.hidden(camera.position, x, z)
   // As soon as the first positions arrive, the opening view settles on a train that is running near the middle of town.
   let opening = !location.hash
   for (const k of ['pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { opening = false }, { passive: true })
-  let last = performance.now(), frames = 0, spent = 0, keepAt = 0, tiles = 0
+  let last = performance.now(), keepAt = 0, tiles = 0, castAt = 0, casting = ''
+  const frustum = new THREE.Frustum(), ball = new THREE.Sphere(), lens = new THREE.Matrix4(), governor = new Governor(best * 2 + 1, Math.max(phoneLike ? 24 : 27, idle() * 1.4))
+  const inView = (x: number, z: number, r: number) => { ball.center.set(x, 0, z); ball.radius = r; return frustum.intersectsSphere(ball) }
   const tick = (now: number) => {
     requestAnimationFrame(tick)
     if (document.hidden) { last = now; return }
@@ -292,48 +330,49 @@ async function start() {
     }
     frameShift()
     const dist = camera.position.distanceTo(controls.target), mpp = 2 * Math.tan(16 * Math.PI / 180) * dist / H
-    camera.near = Math.max(1.5, dist * 0.05); camera.far = dist * 8 + 20000; camera.updateProjectionMatrix(); camera.updateMatrixWorld()
+    camera.near = Math.max(1.5, dist * 0.05); camera.far = dist * 8 + 20000; camera.updateProjectionMatrix(); camera.updateMatrixWorld(); frustum.setFromProjectionMatrix(lens.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     fog.near = dist * 1.5 + 1500; fog.far = dist * 4.5 + 9000
 
     city.update(controls.target, dist, tier, now / 1000); landmarks.update(controls.target, dist); halts?.update(dist, controls.target); parked.update(controls.target, dist, tier)
     // A station roof opens over the train being ridden.
     { const w = city.focus.value, go = following ? 1 : 0; w.w += (go - w.w) * Math.min(1, dt * 4); if (w.w < 0.01) w.w = 0 }
-    fleet.update(feed.vehicles.values(), mpp, buses, focus, v => feed.stale(v), controls.target, following)
+    fleet.update(feed.vehicles.values(), mpp, buses, focus, v => feed.stale(v), controls.target, inView, following)
     holes.update(CLOSED(mpp) < 0.5 ? openings(mpp) : [], decked(mpp))
     for (const r of red) r.update(mpp, picked && ribbon ? 0.6 : 1)
     for (const r of buried) r.update(mpp)
     ribbon?.update(mpp, 6)
 
+    // While the city is still coming in, its shadows follow in steps.
+    if (now - castAt > 700) { castAt = now; casting = `${city.group.children.length},${landmarks.group.children.length}` }
     if (tier.shadow) {
-      const r = THREE.MathUtils.clamp(dist * 0.85, 180, 5200), step = r / 5, k = `${Math.round(controls.target.x / step)},${Math.round(controls.target.z / step)},${Math.round(Math.log(r) * 6)},${city.group.children.length},${landmarks.group.children.length}`
+      const r = THREE.MathUtils.clamp(dist * 0.85, 180, 5200), step = r / 5, k = `${Math.round(controls.target.x / step)},${Math.round(controls.target.z / step)},${Math.round(Math.log(r) * 6)},${casting}`
       if (k !== shadowKey) {
         shadowKey = k; sun.target.position.copy(controls.target); sun.position.copy(controls.target).addScaledVector(sky.dir, 9000)
         const c = sun.shadow.camera; c.left = c.bottom = -r * 1.5; c.right = c.top = r * 1.5; const deep = r * 1.7 + 350; c.near = 9000 - deep; c.far = 9000 + deep; c.updateProjectionMatrix(); sun.shadow.bias = -(0.35 + r * 3 / tier.shadow * 1.3) / (2 * deep)
         sun.shadow.normalBias = r * 3 / tier.shadow * 0.7; renderer.shadowMap.needsUpdate = true
       }
     } else { sun.target.position.copy(controls.target); sun.position.copy(controls.target).addScaledVector(sky.dir, 9000) }
-    bloom.intensity = 0.12 + sky.night * 0.5
-    composer.render(dt)
+    sun.updateMatrixWorld(); sun.target.updateMatrixWorld()
+    if (bloom) bloom.intensity = 0.12 + sky.night * 0.5
+    if (composer) composer.render(dt); else renderer.render(scene, camera)
 
     if (now - keepAt > 400) { keepAt = now; labels.keepOut = [...document.querySelectorAll('.card:not([hidden]), .dock')].map(e => e.getBoundingClientRect()); ui.heading(controls.getAzimuthalAngle()) }
     labels.draw(camera, { stations: stationList, streets, areas, stops: dots, vehicles: feed.vehicles.values(), name: i => (lang === 'en' && stops[i][2]) || stops[i][1] }, { mpp, dist, night: sky.night, buses, selected: picked?.kind === 'vehicle' ? picked.id : undefined, stop: stopTag, me, focus, hidden, routeStops }, dt)
 
-    // Give up detail before smoothness, once the city has finished loading.
-    if (city.group.children.length !== tiles || raw > 400) { tiles = city.group.children.length; frames = spent = 0 } else { frames++; spent += raw }
-    if (frames === 100) {
-      if (spent / frames > (tier.fps === 30 ? 48 : 27) && !params.has('q')) {
-        if (squeeze > 0.72) { squeeze *= 0.85; resize() } else if (tierIndex) { tier = TIERS[--tierIndex]; squeeze = 1; picture(); shadowKey = '' }
-      }
-      frames = spent = 0
+    if (city.group.children.length !== tiles) { tiles = city.group.children.length; governor.reset() }
+    else if (tier.fps > 30 && !params.has('q') && governor.frame(raw)) {
+      const next = tiers[Math.max(0, best - (governor.level >> 1))]; squeeze = governor.level % 2 ? 0.8 : 1
+      if (next === tier) resize(); else { tier = next; picture(); shadowKey = '' }
     }
   }
   requestAnimationFrame(tick)
-  if (params.has('debug')) Object.assign(window, { tlv: { frame: FRAME, feed, controls, camera, renderer, city, ui, fly, pose, get tier() { return tier.name }, labels } })
+  if (params.has('debug')) Object.assign(window, { tlv: { frame: FRAME, feed, controls, camera, renderer, city, ui, fly, pose, scene, get tier() { return tier.name }, get squeeze() { return squeeze }, labels } })
 }
 
-start().catch(e => {
+function fatal(e: unknown) {
   console.error(e)
   const d = document.createElement('div'); d.className = 'fatal'
   d.innerHTML = lang === 'he' ? '<h2>המפה לא נטענה</h2><button class="tile">ניסיון נוסף</button>' : '<h2>The map did not load</h2><button class="tile">Try Again</button>'
   d.querySelector('button')!.onclick = () => location.reload(); document.body.append(d)
-})
+}
+start().catch(fatal)

@@ -18,18 +18,21 @@ export class Crossings {
   private key(x: number, z: number) { return Math.floor(x / 4) * 100003 + Math.floor(z / 4) }
   private wide(x: number, z: number) { return Math.floor(x / 32) * 100003 + Math.floor(z / 32) }
   constructor(routes: Iterable<Route>) {
-    const p = { x: 0, y: 0, z: 0, a: 0 }
+    const p = { x: 0, y: 0, z: 0, a: 0 }, near = { i: -1 }
     for (const r of routes) if (r.rail) for (let s = 0; s < r.line.length; s += 1.5) {
-      r.line.sample(s, p); if (p.y < -2.5) continue
+      r.line.sample(s, p, near); if (p.y < -2.5) continue
       for (let i = -32; i < 33; i += 32) for (let j = -32; j < 33; j += 32) this.near.add(this.wide(p.x + i, p.z + j))
       const k = this.key(p.x, p.z), c = this.cells.get(k); if (c) c.push(r.id, s, p.x, p.z, p.y); else this.cells.set(k, [r.id, s, p.x, p.z, p.y])
     }
   }
+  /** Lines that may still be searched in this step, so that the first step after opening does not search them all at once. */
+  budget = Infinity
   of(r: Route): Crossing[] {
     const known = this.found.get(r.id); if (known) return known
-    const out: Crossing[] = [], p = { x: 0, y: 0, z: 0, a: 0 }
+    if (this.budget-- <= 0) return []
+    const out: Crossing[] = [], p = { x: 0, y: 0, z: 0, a: 0 }, near = { i: -1 }
     for (let s = 0; s < r.line.length; s += 1.5) {
-      r.line.sample(s, p); if (!this.near.has(this.wide(p.x, p.z))) { s += 24; continue }
+      r.line.sample(s, p, near); if (!this.near.has(this.wide(p.x, p.z))) { s += 24; continue }
       for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) {
         const c = this.cells.get(this.key(p.x + i * 4, p.z + j * 4)); if (!c) continue
         for (let q = 0; q < c.length; q += 5) {

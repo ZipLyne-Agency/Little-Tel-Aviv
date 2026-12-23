@@ -1,6 +1,7 @@
 import * as THREE from 'three'
+import type { Data } from './data.worker.ts'
+import { release } from './release.ts'
 
-interface Meta { size: number; layers: Record<'pit' | 'glass' | 'deck' | 'lid', number[][]> }
 /** Draws over what is there while staying in the opaque pass, so the painter's order holds. */
 export const OVER = { blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor } as const
 
@@ -21,6 +22,9 @@ const KINDS: [day: string, night: string, glow: number][] = [
   ['#e4e1da', '#cdbb9a', 0.4], // platform
 ]
 
+/** Ends a shader of our own the way the built-in ones end, so its colors match theirs whether the picture goes to the screen or to another pass. */
+export const finish = (fragment: string) => fragment.replace(/\}\s*$/, '\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}')
+
 /** Marks the parts of the picture where the street is cut open over the tunnel, and what stays closed there. */
 const CUT = { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp } as const
 export const CLOSED_ONLY = { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc } as const
@@ -32,19 +36,21 @@ export class Works {
   private readonly night: { value: number }
   private readonly tiles: { x: number; z: number; mesh: THREE.Mesh; layer: string }[] = []
   private readonly half: number
-  constructor(meta: Meta, buf: ArrayBuffer, night: { value: number }) {
+  constructor(meta: Data['works'], night: { value: number }) {
     this.night = night; this.half = meta.size
     const lid = new THREE.MeshBasicMaterial({ colorWrite: false, depthFunc: THREE.AlwaysDepth, side: THREE.DoubleSide, ...CLOSED_ONLY })
     // The shadow comes from the underside, so the road on top does not shade itself.
     const deck = this.solid(true); deck.shadowSide = THREE.BackSide
-    for (const [layer, order, mat] of [['lid', 8.4, lid], ['pit', 8.5, this.solid(false)], ['deck', 10.4, deck], ['glass', 8.8, this.roof()], ['glass', 12.5, this.glass()]] as const) for (const [ox, oz, n, count, at] of meta.layers[layer]) {
-      const g = new THREE.BufferGeometry(), wide = layer === 'lid', bytes = n * 8
-      if (wide) { const f = new Float32Array(buf.slice(at, at + bytes)), p = new Float32Array(n * 3); for (let i = 0; i < n; i++) { p[3 * i] = f[2 * i]; p[3 * i + 2] = f[2 * i + 1] } g.setAttribute('position', new THREE.BufferAttribute(p, 3)) }
-      else { const b = new THREE.InterleavedBuffer(new Int16Array(buf.slice(at, at + bytes)), 4); g.setAttribute('position', new THREE.InterleavedBufferAttribute(b, 3, 0)); g.setAttribute('kind', new THREE.InterleavedBufferAttribute(b, 1, 3)) }
-      g.setIndex(new THREE.BufferAttribute(new Uint32Array(buf.slice(at + bytes, at + bytes + count * 4)), 1)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), wide ? 1e5 : meta.size * 15)
-      const m = new THREE.Mesh(g, mat); m.renderOrder = order; m.position.set(ox, 0, oz); if (!wide) m.scale.setScalar(0.05)
+    const shapes = meta.parts.map(({ layer, x, z, pos, idx }) => {
+      const g = new THREE.BufferGeometry(), wide = layer === 'lid'
+      if (wide) g.setAttribute('position', new THREE.BufferAttribute(pos as Float32Array, 3))
+      else { const b = new THREE.InterleavedBuffer(pos as Int16Array<ArrayBuffer>, 4); g.setAttribute('position', new THREE.InterleavedBufferAttribute(b, 3, 0)); g.setAttribute('kind', new THREE.InterleavedBufferAttribute(b, 1, 3)) }
+      g.setIndex(new THREE.BufferAttribute(idx, 1)); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), wide ? 1e5 : meta.size * 15); return { layer, x, z, g: release(g), wide }
+    })
+    for (const [layer, order, mat] of [['lid', 8.4, lid], ['pit', 8.5, this.solid(false)], ['deck', 10.4, deck], ['glass', 8.8, this.roof()], ['glass', 12.5, this.glass()]] as const) for (const { x, z, g, wide } of shapes.filter(q => q.layer === layer)) {
+      const m = new THREE.Mesh(g, mat); m.renderOrder = order; m.position.set(x, 0, z); if (!wide) m.scale.setScalar(0.05)
       m.frustumCulled = !wide; m.receiveShadow = !wide; m.castShadow = layer === 'deck'; m.updateMatrixWorld(); m.matrixAutoUpdate = false
-      this.group.add(m); if (!wide) this.tiles.push({ x: ox, z: oz, mesh: m, layer })
+      this.group.add(m); if (!wide) this.tiles.push({ x, z, mesh: m, layer })
     }
     // Beyond the mapped area the ground is whole.
     const far = 80000, [x0, z0, x1, z1] = (() => { const p = (this.group.children[0] as THREE.Mesh).geometry; p.computeBoundingBox(); const b = p.boundingBox!; return [b.min.x, b.min.z, b.max.x, b.max.z] })()
@@ -133,30 +139,11 @@ export class Holes {
 export class Paint {
   readonly group = new THREE.Group()
   private readonly cells: { x: number; z: number; mesh: THREE.Mesh; steel: boolean }[] = []
-  constructor(f: Float32Array, night: { value: number }) {
-    const size = 1500, cells = new Map<string, { layer: number; steel: boolean; pos: number[]; run: number[]; idx: number[]; x: number; z: number }>()
-    for (let i = 0; i < f.length;) {
-      const layer = f[i], kind = f[i + 1], half = f[i + 2] / 2, n = f[i + 3], at = i + 4; i = at + n * 3
-      const steel = kind === 5 || kind === 7, lift = layer ? 0.04 : 0
-      let s = 0, px = 0, pz = 0
-      for (let j = 0; j < n; j++) {
-        const x = f[at + 3 * j], y = f[at + 3 * j + 1], z = f[at + 3 * j + 2], a = Math.max(0, j - 1), b = Math.min(n - 1, j + 1)
-        // Mitered, so a line keeps its width round a bend.
-        const ux = x - f[at + 3 * a], uz = z - f[at + 3 * a + 2], vx = f[at + 3 * b] - x, vz = f[at + 3 * b + 2] - z, lu = Math.hypot(ux, uz) || 1, lv = Math.hypot(vx, vz) || 1
-        let mx = ux / lu + vx / lv, mz = uz / lu + vz / lv; const l = Math.hypot(mx, mz) || 1; mx /= l; mz /= l
-        const w = half / Math.max(0.6, lu > 1e-6 && j ? (mx * ux + mz * uz) / lu : 1), nx = -mz * w, nz = mx * w
-        const cx = Math.floor(f[at] / size), cz = Math.floor(f[at + 2] / size), k = `${layer},${steel},${cx},${cz}`
-        let c = cells.get(k); if (!c) cells.set(k, c = { layer, steel, pos: [], run: [], idx: [], x: (cx + 0.5) * size, z: (cz + 0.5) * size })
-        if (j) s += Math.hypot(x - px, z - pz)
-        px = x; pz = z
-        const v = c.pos.length / 3; c.pos.push(x + nx, y + lift, z + nz, x - nx, y + lift, z - nz); c.run.push(s, kind, half, s, kind, -half)
-        if (j) c.idx.push(v - 2, v - 1, v, v - 1, v + 1, v)
-      }
-    }
+  constructor(cells: Data['paint'], night: { value: number }) {
     const mats = [0, 1, 2].map(layer => { const deep = layer > 0; return new THREE.ShaderMaterial({
       uniforms: { night }, ...(layer === 1 ? CLOSED_ONLY : {}), depthTest: deep, depthWrite: false, side: THREE.DoubleSide, ...OVER, polygonOffset: deep, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
       vertexShader: 'attribute vec3 run; varying vec3 v; void main(){ v = run; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `uniform float night; varying vec3 v;
+      fragmentShader: finish(`uniform float night; varying vec3 v;
 float bars(float s, float per, float on){ float px = max(fwidth(s) / per, 1e-4), f = abs(fract(s / per) - 0.5) * 2.0; return mix(1.0 - smoothstep(on - px, on + px, f), on, smoothstep(0.35, 1.0, px)); }
 void main(){
   int k = int(v.y + 0.5); vec3 c = mix(vec3(0.93, 0.92, 0.90), vec3(0.74, 0.77, 0.84), night); float a = 0.9;
@@ -172,11 +159,11 @@ void main(){
   }
   if (a < 0.01) discard;
   gl_FragColor = vec4(c, a);
-}`,
+}`),
     }) })
-    for (const c of cells.values()) {
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(c.pos, 3)); g.setAttribute('run', new THREE.Float32BufferAttribute(c.run, 3)); g.setIndex(c.idx)
-      const mesh = new THREE.Mesh(g, mats[c.layer]); mesh.renderOrder = c.layer === 0 ? 7.6 : c.layer === 1 ? 12.6 : 10.6; mesh.visible = false
+    for (const c of cells) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(c.pos, 3)); g.setAttribute('run', new THREE.BufferAttribute(c.run, 3)); g.setIndex(new THREE.BufferAttribute(c.idx, 1)); g.computeBoundingSphere()
+      const mesh = new THREE.Mesh(release(g), mats[c.layer]); mesh.matrixAutoUpdate = false; mesh.renderOrder = c.layer === 0 ? 7.6 : c.layer === 1 ? 12.6 : 10.6; mesh.visible = false
       this.cells.push({ x: c.x, z: c.z, mesh, steel: c.steel }); this.group.add(mesh)
     }
   }

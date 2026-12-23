@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { RED } from './vehicles.ts'
-import { CLOSED_ONLY, OVER } from './works.ts'
+import { CLOSED_ONLY, finish, OVER } from './works.ts'
 
 /** A strip along a line. `off` is the miter to its left edge, `run` the distance along and which side. */
 function strip(points: Float32Array, at: Float32Array, h?: Float32Array) {
@@ -29,7 +29,7 @@ export class Ribbon {
     for (const over of [false, true]) {
       const m = new THREE.Mesh(g, new THREE.ShaderMaterial({
         uniforms: this.u, depthTest: !over, depthWrite: false, side: THREE.DoubleSide, ...OVER, polygonOffset: !over, polygonOffsetFactor: -4, polygonOffsetUnits: -4, vertexShader: vertex(over ? '0.0' : 'position.y + 0.07'),
-        fragmentShader: `uniform vec3 color; uniform float top; varying vec2 vRun; void main(){ float a = ${over ? 'top * 0.95' : '1.0 - top'}; if (a < 0.01) discard; gl_FragColor = vec4(color, a * 0.92); }`,
+        fragmentShader: finish(`uniform vec3 color; uniform float top; varying vec2 vRun; void main(){ float a = ${over ? 'top * 0.95' : '1.0 - top'}; if (a < 0.01) discard; gl_FragColor = vec4(color, a * 0.92); }`),
       }))
       m.frustumCulled = false; m.renderOrder = over ? 10.6 : 12.55; this.group.add(m)
     }
@@ -52,14 +52,14 @@ export class Track {
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
       uniforms: { ...this.u, lift: LIFT }, depthWrite: false, side: THREE.DoubleSide, ...OVER,
       vertexShader: vertex('0.0').replace('uniform float width;', 'uniform float width, lift; attribute float deep; varying float vDeep;').replace(/ }$/, ` vDeep = deep; ${lifted('vec3(position.x + off.x * width * 0.5, 0.0, position.z + off.y * width * 0.5)')} }`),
-      fragmentShader: `uniform float width, night, top, dim; uniform vec3 red; varying vec2 vRun; varying float vDeep;
+      fragmentShader: finish(`uniform float width, night, top, dim; uniform vec3 red; varying vec2 vRun; varying float vDeep;
 void main(){
   float x = abs(vRun.y) * width * 0.5, px = max(fwidth(vRun.y * width * 0.5), 1e-4), e = (width * 0.5 - x) / px;
   vec3 c = mix(red, vec3(mix(1.0, 0.86, night)), 1.0 - smoothstep(1.3, 2.3, e));
   // Underground the line is hollow, with a dashed core.
   float dash = abs(fract(vRun.x / (width * 2.6)) - 0.5) * 2.0, pd = fwidth(vRun.x / (width * 2.6)) * 2.0; c = mix(c, vec3(mix(1.0, 0.86, night)), step(0.5, vDeep) * smoothstep(0.42 - pd, 0.42 + pd, dash) * smoothstep(0.62, 0.5, abs(vRun.y)) * 0.88);
   gl_FragColor = vec4(c, top * dim * smoothstep(0.0, 1.0, e));
-}`,
+}`),
     }))
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 10.5
   }
@@ -76,11 +76,11 @@ export class Buried {
     this.mesh = new THREE.Mesh(strip(points, at, h), new THREE.ShaderMaterial({
       uniforms: this.u, depthWrite: false, side: THREE.DoubleSide, ...OVER, ...CLOSED_ONLY, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
       vertexShader: vertex('0.03').replace('varying vec2 vRun;', 'varying vec2 vRun; varying float vH;').replace('vRun = run;', 'vRun = run; vH = position.y;'),
-      fragmentShader: `uniform float a; uniform vec3 red; varying vec2 vRun; varying float vH;
+      fragmentShader: finish(`uniform float a; uniform vec3 red; varying vec2 vRun; varying float vH;
 void main(){
   float px = max(fwidth(vRun.y), 1e-4), s = abs(fract(vRun.x / 12.0) - 0.5) * 2.0, ps = fwidth(vRun.x / 12.0) * 2.0;
   gl_FragColor = vec4(red, a * (1.0 - smoothstep(1.0 - px, 1.0, abs(vRun.y))) * (1.0 - smoothstep(0.55 - ps, 0.55 + ps, s)) * (1.0 - smoothstep(-4.6, -4.3, vH)));
-}`,
+}`),
     }))
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 8.86
   }
