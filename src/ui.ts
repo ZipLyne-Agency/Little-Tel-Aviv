@@ -64,7 +64,7 @@ export class Ui {
   private speak() { setLang(lang === 'he' ? 'en' : 'he'); this.build(); this.show(); this.host.language() }
 
   private build() {
-    document.querySelector<HTMLAnchorElement>('#built')!.href = `https://ziplyne.agency${pick('/he', '')}`
+    document.querySelector<HTMLAnchorElement>('#built')!.href = `https://ziplyne.agency${lang === 'he' ? '/he' : ''}`
     this.greet()
     const query = this.root.querySelector('input')?.value ?? ''
     document.title = pick('תל אביב הקטנה', 'Little Tel Aviv')
