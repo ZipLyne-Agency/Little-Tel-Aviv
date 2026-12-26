@@ -1,9 +1,10 @@
 import * as THREE from 'three'
 import { distance, lang, t } from './i18n.ts'
 import type { Vehicle } from './live.ts'
-import { BUS, MARK, RED } from './vehicles.ts'
+import type { Streets } from './streets.ts'
+import { BUS, MARK, RED, RAIL } from './vehicles.ts'
 
-export interface Station { he: string; en: string; x: number; z: number; stops: number[] }
+export interface Station { heavy?:boolean; he: string; en: string; x: number; z: number; stops: number[] }
 export type Street = [he: string, en: string, x: number, z: number, angle: number, rank: number, length: number]
 /** Neighborhood or town: rank 0 is a town. */
 export type Area = [he: string, en: string, x: number, z: number, rank: number]
@@ -63,8 +64,8 @@ export class Overlay {
     g.globalAlpha = a; g.font = font; g.lineWidth = 3.5; g.strokeStyle = halo; g.strokeText(s, x, y); g.fillStyle = fill; g.fillText(s, x, y); g.globalAlpha = 1
   }
 
-  draw(cam: THREE.PerspectiveCamera, d: { stations: Station[]; streets: Street[]; stops: StopDot[]; areas: Area[]; vehicles: Iterable<Vehicle>; name: (stop: number) => string }, view: View, dt: number) {
-    const g = this.g, { mpp, night } = view, en = lang === 'en', dark = night > 0.5, ink = dark ? '#ffffff' : '#1b1c1f', halo = dark ? 'rgba(36,40,50,.9)' : 'rgba(255,255,255,.92)', quiet = dark ? '#343a47' : '#6b6963', soft = dark ? 'rgba(190,197,210,.8)' : 'rgba(255,255,255,.85)'
+  draw(cam: THREE.PerspectiveCamera, d: { layers?:Streets;target:THREE.Vector3;stations: Station[]; streets: Street[]; stops: StopDot[]; areas: Area[]; vehicles: Iterable<Vehicle>; name: (stop: number) => string }, view: View, dt: number) {
+    const g = this.g, { mpp, night } = view, en = lang === 'en', dark = night > 0.5, ink = dark ? '#ffffff' : '#1b1c1f', halo = dark ? 'rgba(36,40,50,.9)' : 'rgba(255,255,255,.92)', quiet = dark ? '#e8ecf6' : '#6b6963', soft = dark ? 'rgba(25,32,52,.97)' : 'rgba(255,255,255,.85)'
     g.setTransform(this.ratio, 0, 0, this.ratio, 0, 0); g.clearRect(0, 0, this.w, this.h)
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round'
     this.hits.length = 0; this.boxes.length = 0
@@ -88,7 +89,7 @@ export class Overlay {
     }
     // Red Line stations, always.
     const big = mpp < 7
-    if (mpp > 0.9) for (const s of d.stations) { const p = this.at(cam, s.x, s.z); if (p) ring(p[0], p[1], big ? 6 : 3.6, RED, big ? 3 : 2.2) }
+    if (mpp > 0.9) for (const s of d.stations) { const p = this.at(cam, s.x, s.z); if (p) ring(p[0], p[1], big ? 6 : 3.6, s.heavy?RAIL:RED, big ? 3 : 2.2) }
     const names = () => { for (const s of d.stations) {
       const p = this.at(cam, s.x, s.z), k = 's' + s.he
       if (!p) { this.alpha(k, false, 1); continue }
@@ -99,11 +100,14 @@ export class Overlay {
       if (a) this.text(name, p[0], y, f, ink, halo, a)
     } }
     // Vehicles: line numbers when close enough to tell them apart.
-    const near = mpp < 0.56
+    const near = mpp < 1.75
     const show = (v: Vehicle) => {
       if (v.alpha < 0.3 || (!view.buses && !v.route.rail && !view.focus?.(v))) return
       const p = this.at(cam, v.x, v.z, (v.body[1] ?? 0) + 3)
       if (!p) return
+      if(!v.route.rail && mpp>=.35 && mpp<5 && !this.covered('v'+v.id,view,v.x,v.z)){
+        ring(p[0],p[1],mpp<2?4:3,'#f7fbff',1.4,'#2473ee')
+      }
       const sel = v.id === view.selected, on = !view.focus || view.focus(v)
       let hit: Hit | undefined
       if (on || mpp < 3) {
@@ -116,8 +120,8 @@ export class Overlay {
         const q = this.at(cam, v.x + Math.cos(v.a) * mpp * 10, v.z + Math.sin(v.a) * mpp * 10), a = q ? Math.atan2(q[1] - p[1], q[0] - p[0]) : 0
         g.save(); g.translate(p[0], p[1]); g.rotate(a); g.globalAlpha = v.alpha * (on ? 1 : 0.45)
         g.beginPath(); g.moveTo(15, 0); g.lineTo(6, -8); g.arc(0, 0, 10, -0.93, 0.93, true); g.closePath()
-        g.fillStyle = RED; g.strokeStyle = '#fff'; g.lineWidth = sel ? 5 : 2.6; g.stroke(); g.fill(); g.restore()
-        g.font = `600 11px ${FONT}`; g.globalAlpha = v.alpha; g.fillStyle = '#fff'; g.fillText(v.route.short, p[0], p[1] + 0.5); g.globalAlpha = 1
+        g.fillStyle = v.route.agency===2?RAIL:RED; g.strokeStyle = '#fff'; g.lineWidth = sel ? 5 : 2.6; g.stroke(); g.fill(); g.restore()
+        g.font = `600 11px ${FONT}`; g.globalAlpha = v.alpha; g.fillStyle = '#fff'; g.fillText(v.route.short, p[0], p[1] + 0.5,19); g.globalAlpha = 1
         return
       }
       if (v.route.rail && v.body.length > 2) { this.nose(cam, v, d.name, sel, on, dark, mpp, dt, hit); return }
@@ -128,12 +132,26 @@ export class Overlay {
       if (!a) return
       if (hit) hit.box = [p[0] - w, y - 11, p[0] + w, y + 11]
       g.globalAlpha = a * v.alpha
-      g.beginPath(); g.roundRect(p[0] - w, y - 9.5, w * 2, 19, 9.5); g.fillStyle = v.route.rail ? RED : BUS; g.fill(); g.lineWidth = sel ? 3 : 1.5; g.strokeStyle = '#fff'; g.stroke()
+      g.beginPath(); g.roundRect(p[0] - w, y - 9.5, w * 2, 19, 9.5); g.fillStyle = v.route.agency===2?RAIL:v.route.rail ? RED : BUS; g.fill(); g.lineWidth = sel ? 3 : 1.5; g.strokeStyle = '#fff'; g.stroke()
       g.font = f; g.fillStyle = '#fff'; g.fillText(v.route.short, p[0], y + 0.5); g.globalAlpha = 1
     }
     // Trains first, then station names in the room they leave, then buses.
     const all = [...d.vehicles]; for (const v of all) if (v.route.rail) show(v)
+    const selected = view.selected && all.find(v=>v.id===view.selected)
+    if (selected) {
+      const last = selected.fixes.at(-1)!
+      const fix = selected.route.line.sample(last,{x:0,y:0,z:0,a:0})
+      const p = this.at(cam,fix.x,fix.z,fix.y+2)
+      const q = this.at(cam,selected.x,selected.z,selected.y+2)
+      if (p && (!q || Math.hypot(q[0]-p[0],q[1]-p[1])>24)) {
+        const label = en ? 'Last report' : 'דיווח אחרון'
+        const font = '600 13px '+FONT, w=this.width(font,label)/2+3
+        ring(p[0],p[1],5,ink,2,halo)
+        if (this.room(p[0]-w,p[1]-28,p[0]+w,p[1]-7)) this.text(label,p[0],p[1]-17,font,ink,halo,1)
+      }
+    }
     names(); for (const v of all) if (!v.route.rail) show(v)
+    d.layers?.draw(g,cam,mpp,d.target,(a,b,c,e)=>this.room(a,b,c,e))
     const said = new Map<string, number[][]>()
     if (mpp <= 0.55) for (const s of d.stops) {
       const p = this.at(cam, s.x, s.z, s.y)
@@ -183,7 +201,8 @@ export class Overlay {
     const g = this.g, p = this.at(cam, v.body[0], v.body[2], v.body[1] + 3.8), q = this.at(cam, v.body[0] + Math.cos(v.a) * mpp * 10, v.body[2] + Math.sin(v.a) * mpp * 10, v.body[1] + 3.8)
     if (!p) return
     const a = q ? Math.atan2(q[1] - p[1], q[0] - p[0]) : 0, R = sel ? 12 : 10.5, moving = v.speed > 1.2
-    const here = v.route.stops.find(c => Math.abs(c.s - v.s) < 45), next = v.route.stops.find(c => c.s > v.s + 5)
+    const reported = v.path ? v.fixes.at(-1)! : v.s
+    const here = v.route.stops.find(c => Math.abs(c.s - v.s) < 45 && Math.abs(c.s-reported)<45), next = v.route.stops.find(c => c.s > v.s + 5)
     const label = !moving && here ? t('at') + stop(here.stop) : next ? stop(next.stop) : '', far = label && !sel && (moving || !here) && next ? ` · ${distance(next.s - v.s)}` : ''
     const f = `600 13px ${FONT}`, w1 = this.width(f, label), w = (w1 + this.width(f, far)) / 2 + 11, y = p[1] - R - 24
     this.boxes.push([p[0] - R - 2, p[1] - R - 2, p[0] + R + 2, p[1] + R + 2])
@@ -192,7 +211,7 @@ export class Overlay {
       g.globalAlpha = o * v.alpha
       g.strokeStyle = dark ? '#fff' : '#1b1c1f'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(p[0], y + 12); g.lineTo(p[0], p[1] - R); g.stroke()
       g.beginPath(); g.roundRect(p[0] - w, y - 13.5, w * 2, 27, 13.5); g.fillStyle = dark ? '#14161b' : '#ffffff'; g.shadowColor = 'rgba(0,0,0,.28)'; g.shadowBlur = 8; g.shadowOffsetY = 2; g.fill(); g.shadowColor = 'transparent'; g.shadowBlur = g.shadowOffsetY = 0
-      if (sel) { g.lineWidth = 2; g.strokeStyle = RED; g.stroke() }
+      if (sel) { g.lineWidth = 2; g.strokeStyle = v.route.agency===2?RAIL:RED; g.stroke() }
       // Name and distance are placed by hand, so the order is right in both languages.
       const rtl = lang === 'he', x0 = p[0] + (rtl ? w - 11 : 11 - w); g.font = f; g.textAlign = rtl ? 'right' : 'left'; g.direction = rtl ? 'rtl' : 'ltr'
       g.fillStyle = dark ? '#fff' : '#1b1c1f'; g.fillText(label, x0, y + 0.5); g.fillStyle = dark ? '#a7adba' : '#6b6a66'; g.fillText(far, x0 + (rtl ? -w1 : w1), y + 0.5)
@@ -201,8 +220,8 @@ export class Overlay {
     }
     g.save(); g.translate(p[0], p[1]); g.globalAlpha = v.alpha * (on ? 1 : 0.45); g.beginPath()
     if (moving) { g.rotate(a); g.moveTo(R + 5.5, 0); g.lineTo(R * 0.62, -R * 0.78); g.arc(0, 0, R, -0.9, 0.9, true); g.closePath() } else g.arc(0, 0, R, 0, 7)
-    g.fillStyle = RED; g.strokeStyle = '#fff'; g.lineWidth = sel ? 4.5 : 3; g.stroke(); g.fill(); g.restore()
-    g.font = `600 12px ${FONT}`; g.globalAlpha = v.alpha; g.fillStyle = '#fff'; g.fillText(v.route.short, p[0], p[1] + 0.5); g.globalAlpha = 1
+    g.fillStyle = v.route.agency===2?RAIL:RED; g.strokeStyle = '#fff'; g.lineWidth = sel ? 4.5 : 3; g.stroke(); g.fill(); g.restore()
+    g.font = `600 12px ${FONT}`; g.globalAlpha = v.alpha; g.fillStyle = '#fff'; g.fillText(v.route.short, p[0], p[1] + 0.5,19); g.globalAlpha = 1
   }
 
   pick(x: number, y: number, touch: boolean): Hit | undefined {

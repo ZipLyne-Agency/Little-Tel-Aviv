@@ -1,10 +1,12 @@
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { isHeavyRail } from './shared/routes.ts'
 import type { Vehicle } from './live.ts'
 import { CLOSED, LIFT, lifted } from './track.ts'
 import { finish, OVER } from './works.ts'
 
-export const RED = '#d3122f', BUS = '#1f5fd0'
+export const RED = '#d3122f', BUS = '#1f5fd0', RAIL = '#087f86'
 const MAX = 4200, NEAR = 260, TRAMS = 120
 /** Metres per pixel beyond which a train is a marker with a direction instead of a model. */
 export const MARK = 6
@@ -12,8 +14,51 @@ export const MARK = 6
 const TRAM: [model: 'cab' | 'mid' | 'panto', turned: boolean, middle: number, length: number][] = [['cab', false, 3.55, 7.1], ['mid', false, 10.825, 7.45], ['panto', false, 17.39, 5.68], ['mid', false, 23.955, 7.45], ['cab', true, 31.23, 7.1]]
 const TRAIN = 35.4
 
-type Model = 'bus' | 'cab' | 'mid' | 'panto'
-const FILES: Record<Model, string> = { bus: 'bus', cab: 'tram-cab', mid: 'tram-mid', panto: 'tram-mid-panto' }
+const FILES = { bus: 'bus', cab: 'tram-cab', mid: 'tram-mid', panto: 'tram-mid-panto' }
+type Model = keyof typeof FILES | 'engine' | 'coach'
+
+/** Double-deck commuter stock. One mesh per car, shared by every train.
+ * The same part codes as the GLBs light the saloons and the leading cab. */
+export function railwayCar(cab: boolean, detail: boolean) {
+  const parts: THREE.BufferGeometry[] = []
+  function box(x: number, y: number, z: number, length: number, height: number, width: number, paint: string, part = 0, rake = 0) {
+    const g = new THREE.BoxGeometry(length, height, width)
+    if (rake) g.rotateZ(rake)
+    g.translate(x, y, z)
+    const n = g.attributes.position.count, c = new THREE.Color(paint)
+    const colors = new THREE.BufferAttribute(new Float32Array(n * 4), 4)
+    for (let i = 0; i < n; i++) colors.setXYZW(i, c.r, c.g, c.b, 1)
+    g.setAttribute('color', colors)
+    g.setAttribute('_part', new THREE.BufferAttribute(new Float32Array(n).fill(part), 1))
+    parts.push(g)
+  }
+  const glass = '#1c344a', navy = '#163d69', shell = '#e5ebef', red = '#cd343c'
+  const x = cab ? -0.65 : 0, length = cab ? 18.7 : 20
+  box(x, 2.38, 0, length, 3.54, 2.96, shell)
+  box(x, 4.24, 0, length - 0.3, 0.23, 2.58, '#b6c6d0')
+  box(x, 2.27, 0, length, 0.25, 3, navy)
+  box(x, 0.78, 0, length, 0.32, 3, red)
+  box(-10.15, 2.15, 0, 0.34, 3.15, 2.36, '#394551')
+  for (const end of [-1, 1]) {
+    box(7.1 * end, 0.4, 0, 3.1, 0.77, 2.54, '#2c3540')
+    box(6.8 * end, 1.99, 0, 1.55, 2.69, 3.03, red)
+    box(6.8 * end, 2.45, 0, 1.22, 1.04, 3.05, glass, 2)
+  }
+  for (const y of [1.59, 3.33]) {
+    box(0, y, 0, 11.95, 1.03, 2.99, glass)
+    if (detail) for (let j = -3; j <= 3; j++) box(j * 1.67, y, 0, 1.42, 0.85, 3.01, '#33546b', 2)
+  }
+  if (cab) {
+    box(9.22, 1.42, 0, 1.51, 1.54, 2.86, navy, 1)
+    box(9.05, 2.94, 0, 1.17, 1.97, 2.77, glass, 0, 0.28)
+    box(9.98, 1.03, 0, 0.06, 0.27, 2.75, red)
+    for (const side of [-1, 1]) {
+      box(9.99, 1.78, side * 1.01, 0.06, 0.21, 0.41, shell, 3)
+      box(9.99, 1.46, side * 1.01, 0.06, 0.13, 0.25, red, 4)
+    }
+  }
+  return mergeGeometries(parts)
+}
 
 /** One model drawn many times. `info` holds its lights (1 leading, -1 trailing, 2 both), fading, whether it is in a tunnel (1) or part of the diagram (-1), and how far it is from being a plain colored shape. */
 class Batch {
@@ -46,6 +91,7 @@ export class Fleet {
   private readonly streak: Streaks
   private readonly plain = { value: 0 }
   private readonly o = new THREE.Object3D()
+  private readonly rail = new THREE.Color(RAIL)
   private readonly red = new THREE.Color(RED)
   private readonly blue = new THREE.Color(BUS)
   private readonly soft = new THREE.Color('#8f97a8')
@@ -72,8 +118,11 @@ export class Fleet {
 
   async load() {
     const loader = new GLTFLoader(), get = async (f: string) => { let g: THREE.BufferGeometry | undefined; (await loader.loadAsync(`/models/${f}.glb?v=${__DATA__}`)).scene.traverse(o => { if (o instanceof THREE.Mesh) g = o.geometry }); return g! }
-    await Promise.all((Object.keys(FILES) as Model[]).map(async k => {
-      const [a, b] = await Promise.all([get(FILES[k]), get(`${FILES[k]}-far`)]), many = k === 'bus' ? MAX : TRAMS * 4
+    await Promise.all(([...Object.keys(FILES), 'engine', 'coach'] as Model[]).map(async k => {
+      const [a, b] = k === 'engine' || k === 'coach'
+        ? [railwayCar(k === 'engine', true), railwayCar(k === 'engine', false)]
+        : await Promise.all([get(FILES[k]), get(`${FILES[k]}-far`)])
+      const many = k === 'bus' ? MAX : TRAMS * 4
       this.near[k] = new Batch(a, this.paint, k === 'bus' ? NEAR : 80, 12); this.far[k] = new Batch(b, this.paint, many, 12)
       // A faint copy of the vehicle being ridden, where a building hides it. Drawn before the bridges, so nothing ever shows through a road.
       this.ghost[k] = new Batch(b, this.faint, many, 10.35)
@@ -113,7 +162,7 @@ diffuseColor.a *= vInfo.y;`)
   }
 
   /** `mpp` is metres per CSS pixel at the point the camera looks at, `held` the vehicle being ridden: only that one shows through buildings. */
-  update(list: Iterable<Vehicle>, mpp: number, buses: boolean, focus: ((v: Vehicle) => boolean) | undefined, stale: (v: Vehicle) => boolean, eye: { x: number; z: number }, inView: (x: number, z: number, r: number) => boolean, held?: string) {
+  update(list: Iterable<Vehicle>, mpp: number, buses: boolean, focus: ((v: Vehicle) => boolean) | undefined, stale: (v: Vehicle) => boolean, eye: { x: number; z: number }, inView: (x: number, z: number, r: number) => boolean, held?: string, inside?: string) {
     if (!this.ready) return
     const S = THREE.MathUtils.smoothstep, o = this.o, far = S(mpp, 0.8, 7), up = CLOSED(mpp), sunk = 1 - up
     // True size until a bus would be only a few pixels wide; then both grow, trains more than buses.
@@ -124,9 +173,11 @@ diffuseColor.a *= vInfo.y;`)
     this.streak.begin()
     const shadow = (length: number, width: number) => { if (d < MAX) { o.position.y += 0.05; o.scale.set(length, 1, width); o.updateMatrix(); this.blob.setMatrixAt(d++, o.matrix) } }
     for (const v of list) {
+      if (v.id === inside) { v.body.length = 0; continue }
       v.body.length = 0
-      if (!v.alpha || !inView(v.x, v.z, v.route.rail ? 80 * lt + 20 : 14 * kb + 20)) continue
-      const lit = !focus || mpp < 0.5 || focus(v), own = v.route.rail ? this.red : this.blue, color = !lit ? this.soft : stale(v) ? this.dim.copy(own).lerp(this.soft, 0.6) : own
+      const heavy = isHeavyRail(v.route)
+      if (!v.alpha || !inView(v.x, v.z, v.route.rail ? (heavy ? 125 : 80) * lt + 20 : 14 * kb + 20)) continue
+      const lit = !focus || mpp < 0.5 || focus(v), own = heavy ? this.rail : v.route.rail ? this.red : this.blue, color = !lit ? this.soft : stale(v) ? this.dim.copy(own).lerp(this.soft, 0.6) : own
       const detail = close && Math.hypot(v.x - eye.x, v.z - eye.z) < reach
       if (!v.route.rail) {
         if (!buses && !(focus && lit)) continue
@@ -147,6 +198,31 @@ diffuseColor.a *= vInfo.y;`)
       // Once enlarged, the two directions stand apart, each on its own right-hand side.
       const line = v.route.line, k = kt * (lit ? 1 : 0.8), side = (k - 1) * 0.9
       const front = v.s - v.lag; let tail = front
+      if (heavy) {
+        // Each coach rides on its own pair of bogies. Keep the real elevation
+        // through the Ayalon cutting even when the light rail diagram opens.
+        for (let i = 0; i < 6; i++) {
+          const at = front - (10 + i * 20.4) * lt, half = 7.1 * lt
+          if (at < half) break
+          line.sample(at + half, p); line.sample(at - half, q)
+          const a = Math.atan2(p.z - q.z, p.x - q.x), cos = Math.cos(a), sin = Math.sin(a)
+          const pitch = Math.atan2(p.y - q.y, Math.hypot(p.x - q.x, p.z - q.z))
+          const model = i === 0 || i === 5 ? 'engine' : 'coach'
+          o.position.set((p.x + q.x) / 2 + sin * side, (p.y + q.y) / 2, (p.z + q.z) / 2 - cos * side)
+          o.rotation.set(0, -a + (i === 5 ? Math.PI : 0), i === 5 ? -pitch : pitch)
+          o.scale.set(lt, 1 + (k - 1) * 0.35, k); o.updateMatrix()
+          const batch = detail && this.near[model].n < 80 ? this.near : this.far
+          batch[model].add(o, color, i === 0 ? 1 : i === 5 ? -1 : 0, v.alpha, 0)
+          if (v.id === held) this.ghost[model].add(o, color, 0, v.alpha, 0)
+          if (i === 0) {
+            v.body.push(o.position.x + cos * 10 * lt, p.y, o.position.z + sin * 10 * lt)
+            this.streak.beam(v.body[0], p.y, v.body[2], cos, sin, 1.4 * k, 22 * k, v.alpha * (1 - S(mpp, 0.6, 1.1)))
+          }
+          v.body.push(o.position.x - cos * 10 * lt, q.y, o.position.z - sin * 10 * lt)
+          shadow(20.4 * lt, 4.1 * k)
+        }
+        continue
+      }
       for (let u = 0; u < 2; u++) for (const [model, turned, middle, length] of TRAM) {
         const at = front - (u * TRAIN + middle) * lt, half = length / 2 * lt * 0.86
         if (at < half) break

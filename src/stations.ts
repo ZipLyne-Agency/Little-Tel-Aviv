@@ -43,11 +43,11 @@ export class Stations {
       s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform float night; varying float vPart;')
         // Lamps under the roofs and lit signs.
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\nint P = int(vPart + 0.5); if (P == 6) totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.86, 0.62) * mix(0.12, 0.85, night); if (P == 5) totalEmissiveRadiance += diffuseColor.rgb * mix(0.25, 1.0, night);')
-      // A station roof opens over the train someone is riding.
+      // Cut away the canopy for the chase camera. Inside, the camera is below it.
       if (mat === open) {
         s.uniforms.focus = this.focus
         s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vSpot;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvSpot = vec3((modelMatrix * instanceMatrix * vec4(position, 1.0)).xz, position.y);')
-        s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 focus; varying vec3 vSpot;').replace('#include <map_fragment>', '#include <map_fragment>\nif (vSpot.z > 2.3 && distance(vSpot.xy, focus.xz) < 62.0 * focus.w) discard;')
+        s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 focus; varying vec3 vSpot;').replace('#include <map_fragment>', '#include <map_fragment>\nif (vSpot.z > 2.3 && cameraPosition.y > focus.y + 4.0 && distance(vSpot.xy, focus.xz) < 62.0 * focus.w) discard;')
       }
     }
     open.customProgramCacheKey = () => 'open-roof'

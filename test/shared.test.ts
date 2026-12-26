@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { along, Line } from '../src/shared/geo.ts'
 import { Crossings } from '../src/crossings.ts'
 import { LiveFeed } from '../src/live.ts'
+import { prediction } from '../src/prediction.ts'
 import { scheduleAt, type Route } from '../src/shared/routes.ts'
 import { Feed, minutePath, readVisits, Tracker } from '../server/feed.ts'
 import { LAT0, LON0, KX, KZ } from '../src/shared/geo.ts'
@@ -10,6 +11,56 @@ import { LAT0, LON0, KX, KZ } from '../src/shared/geo.ts'
 const straight = new Line(new Float32Array([0, 0, 1000, 0, 3000, 0]))
 const route = (line: Line, extra: Partial<Route> = {}): Route => ({ id: 7, rail: false, short: '7', agency: 5, dest: ['א', 'A'], line, stops: [{ stop: 0, s: 0, t: 0 }, { stop: 1, s: 1000, t: 100 }, { stop: 2, s: 3000, t: 500 }], clip: 0, under: [], pass: [], ...extra })
 const visit = (x: number, z: number, t: number, over = {}) => ({ id: '5-1', route: 7, t, x, z, from: 0, departs: 0, ...over })
+
+test('live positions use the current clock, taper to rest, and cannot invent motion', () => {
+  const r=route(straight)
+  const feed=new LiveFeed(new Map([[7,r]]),()=>{})
+  feed.now=()=>1020
+  assert.equal(feed.shownAt(),1020)
+  const moving=prediction(r,[940,100,1000,700],1)
+  assert.equal(moving.at(feed.shownAt()),900)
+  assert.ok(prediction(r,[940,100,1000,700],2).at(1020)<900)
+  assert.equal(moving.at(1090),moving.at(1180))
+  assert.equal(prediction(r,[1000,700],1).at(1070),700)
+  assert.equal(prediction(r,[940,700,1000,700],1).at(1070),700)
+  assert.equal(prediction(r,[810,100,1000,700],1).at(1070),700)
+  const train=route(straight,{rail:true,agency:2})
+  assert.equal(prediction(train,[940,100,1000,700],1).at(1080),1000)
+  assert.equal(prediction(train,[940,100,1000,1000],1).at(1080),1000)
+})
+
+test('a prediction never changes a measured arrival, and a corrected position fades before relocating',()=>{
+  const r=route(straight), f=new LiveFeed(new Map([[7,r]]),()=>{})
+  let now=1060
+  f.now=()=>now
+  const v={id:'bus',route:r,fixes:[940,100,1000,700],s:NaN,speed:0,alpha:0,seen:0,x:0,y:0,z:0,a:0,lag:0,hit:false,hid:false,moved:0,out:false,side:0,body:[]}
+  f.vehicles.set(v.id,v)
+  for(let i=0;i<40;i++)f.step(1/30,false)
+  assert.equal(v.s,1300)
+  assert.equal(f.arrival(v,1000),1030)
+  v.fixes=[1000,700,1060,700]
+  f.step(1/30,false)
+  assert.equal(v.s,1300)
+  assert.ok(v.alpha>0&&v.alpha<1)
+  for(let i=0;i<40;i++)f.step(1/30,false)
+  assert.equal(v.s,700)
+  assert.equal(v.alpha,1)
+  now=1181
+  assert.ok(f.stale(v))
+})
+
+test('a future timestamp cannot displace a valid position on a cold start', async()=>{
+  const r=route(straight)
+  const feed=new Feed(new Map([[7,r]]),async ms=>({out:ms+20000,visits:[
+    visit(100,0,ms/1000),visit(900,0,ms/1000+800)
+  ]}))
+  try {
+    const data=await feed.get()
+    assert.equal(data.vehicles.length,1)
+    assert.equal(data.vehicles[0].at(-1),100)
+    assert.equal(Number(data.vehicles[0].at(-2))+data.base,data.snapshot/1000)
+  } finally {feed.stop()}
+})
 
 test('a vehicle passes through every report and never backs up', () => {
   const f = [0, 100, 60, 700, 120, 700, 180, 1400]
@@ -94,6 +145,21 @@ test('coming back after a sleep never gets old data', async t => {
   let slept = 0
   await source(t, () => 40, 2400, async (_, s, ask) => { if (s < 120) await ask(); if (s >= 1200 && s % 97 === 0) { const d = await ask(); slept = Math.max(slept, Date.now() - d.snapshot) } })
   assert.ok(slept < 120_000, `${slept} ms old`)
+})
+
+test('slow redraws keep active reports visible and retire expired reports', () => {
+  const r=route(new Line(new Float32Array([0,0,1000,0])),{id:1,rail:true})
+  const feed=new LiveFeed(new Map([[1,r]]),()=>{})
+  let now=0
+  feed.shownAt=()=>now
+  const v={id:'rail',route:r,fixes:[0,100,60,700],s:NaN,speed:0,alpha:0,seen:0,x:0,y:0,z:0,a:0,lag:0,hit:false,hid:false,moved:0,side:0,out:false,body:[]}
+  feed.vehicles.set(v.id,v)
+  for(;now<=60;now+=4)feed.step(.1,true)
+  assert.equal(v.s,700)
+  assert.equal(v.alpha,1)
+  now=231
+  feed.step(.1,true)
+  assert.equal(feed.vehicles.size,0)
 })
 
 /** A tram line along x and a bus line across it at x = 500, both with one vehicle. */

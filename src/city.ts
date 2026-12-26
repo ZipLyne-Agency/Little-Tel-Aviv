@@ -38,6 +38,10 @@ export class City {
   /** The vehicle being ridden, and where the camera is: nothing may stand between them. */
   readonly focus = { value: new THREE.Vector4() }
   private readonly time = { value: 0 }
+  private readonly weather = {
+    wet: { value: 0 }, solar: { value: new THREE.Vector3(0,1,0) },
+    clearSky: { value: 1 }, awake: { value: 1 },
+  }
   /** Roof objects and balconies fade in as the camera comes near. */
   private readonly grow = { value: 0 }
   private readonly reach = { roofs: { value: 1 }, balconies: { value: 1 } }
@@ -45,6 +49,7 @@ export class City {
   private readonly tiles: Tile[] = []
   private readonly worker = new Worker(new URL('./city.worker.ts', import.meta.url), { type: 'module' })
   private buildings!: ArrayBuffer
+  get exhibitionData() { return this.buildings && {ground:this.group,buffer:this.buildings,tiles:this.meta.buildings.tiles,modelled:this.meta.modelled} }
   private busy = 0
   private modelled: [tile: number, n: number][] = []
   private readonly flats: { x: number; z: number; road: THREE.Mesh; line?: THREE.LineSegments; walk?: THREE.Mesh }[] = []
@@ -76,6 +81,14 @@ export class City {
     this.curbLine.color.copy(this.mats.curb.color); this.roofLine.color.copy(this.mats.block.color).multiplyScalar(0.62)
   }
 
+  setWeather(rain: number, solar: THREE.Vector3, cloud: number, hour: number) {
+    this.weather.wet.value = rain
+    this.weather.solar.value.copy(solar)
+    this.weather.clearSky.value = (1-cloud*cloud)*THREE.MathUtils.smoothstep(solar.y,-0.05,0.09)
+    // Apartment lights gradually thin after midnight. Keep the interpolation continuous across 24:00.
+    this.weather.awake.value = THREE.MathUtils.smoothstep(Math.abs((hour+9)%24-12),0.5,5)
+  }
+
   /** What the first picture needs: the ground, and what is built above and below it. */
   async load() {
     const [g, w] = await Promise.all([load('ground'), load('works')])
@@ -88,6 +101,7 @@ export class City {
     const flat = (...own: string[]) => { const g = new THREE.BufferGeometry(); for (const k of ['position', 'normal', ...own]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(12), k === 'position' || k === 'normal' || k === 'color' ? 3 : 4)); return g }
     const looks = new THREE.Group(), shadows = new THREE.Group()
     for (const [m, ...own] of [[this.mats.base], [this.mats.water], [this.mats.block], [this.unitMat, 'color'], [this.ledgeMat], [this.mats.tree, 'color']] as [THREE.Material, ...string[]][]) { const o = new THREE.Mesh(flat(...own), m); o.receiveShadow = m !== this.mats.tree; o.castShadow = true; looks.add(o) }
+    const road = new THREE.Mesh(flat(),this.mats.road); road.receiveShadow = true; looks.add(road)
     looks.add(new THREE.LineSegments(flat(), this.roofLine), new THREE.LineSegments(flat(), this.curbLine)); shadows.add(new THREE.Mesh(flat(), this.depth), new THREE.Mesh(flat('color'), this.treeDepth))
     return { looks, shadows }
   }
@@ -322,7 +336,7 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
       const g = new THREE.BufferGeometry(), road = layer === 'road'
       g.setAttribute('position', new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(pos as Int16Array<ArrayBuffer>, 4), 3, 0)); g.setAttribute('normal', this.flat(0)); g.setIndex(new THREE.BufferAttribute(idx, 1))
       g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), meta.groundSize * 7.2)
-      const m = new THREE.Mesh(g, this.mats[layer as Paint])
+      const m = new THREE.Mesh(g, this.mats[layer as Paint]); m.userData.exhibitLayer = layer
       m.scale.setScalar(0.1); m.position.set(x, 0, z); m.renderOrder = 2 + order.indexOf(layer) / 2; m.receiveShadow = true
       if (road) { const p = pos as Int16Array, flat = new Int16Array(p.length / 2); for (let i = 0; i < flat.length / 2; i++) { flat[2 * i] = p[4 * i]; flat[2 * i + 1] = p[4 * i + 2] } this.flats.push({ x, z, road: m }); this.outlines.push({ pos: flat, idx: idx.slice() }) }
       m.updateMatrixWorld(); m.matrixAutoUpdate = false; release(g); this.group.add(m)
@@ -373,7 +387,7 @@ if (vLook.w < 500.0) diffuseColor.rgb = mix(vLook.rgb, vec3(0.92), step(0.5, fra
     }
     if (k === 'block') m.side = THREE.DoubleSide
     if (k === 'block') m.onBeforeCompile = s => {
-      s.uniforms.night = this.night
+      Object.assign(s.uniforms,this.weather,{ night: this.night, cityTime:this.time })
       s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
 ${HEIGHT}
 attribute float top; attribute vec4 face; varying vec3 vP; varying float vBay; flat varying float vUp, vReal, vTop; flat varying vec2 vGrid; flat varying vec3 vBalc; flat varying vec4 vDress;`)
@@ -383,13 +397,15 @@ vReal = top * 0.1; vTop = cityHeight(vReal); vUp = step(0.2, normal.y); vDress =
 if (position.y > 0.0) transformed.y = (vTop - vUp * (1.0 - vDress.z) * 0.75) * 10.0;
 vBay = face.x / 64.0; vGrid = vec2(mod(face.y, 64.0), floor(face.y / 64.0)); vBalc = vec3(mod(face.w, 64.0), mod(floor(face.w / 64.0), 64.0), floor(face.w / 4096.0)); vP = (modelMatrix * vec4(transformed, 1.0)).xyz;`)
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-uniform float night; varying vec3 vP; varying float vBay; flat varying float vUp, vReal, vTop; flat varying vec2 vGrid; flat varying vec3 vBalc; flat varying vec4 vDress;
+uniform float night, awake, clearSky, wet, cityTime; uniform vec3 solar;
+varying vec3 vP; varying float vBay; flat varying float vUp, vReal, vTop; flat varying vec2 vGrid; flat varying vec3 vBalc; flat varying vec4 vDress;
 float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float inside(vec2 f, vec2 lo, vec2 hi, vec2 e){ vec2 a = smoothstep(lo - e, lo + e, f) * (1.0 - smoothstep(hi - e, hi + e, f)); return a.x * a.y; }
 ${COAT}
 ${AWNING}`)
         .replace('#include <color_fragment>', `#include <color_fragment>
-float kind = vDress.x, seed = vDress.w, lamp = 0.0, lampFar = 0.0; vec3 paint = coat(kind, seed), white = diffuseColor.rgb;
+float kind = vDress.x, seed = vDress.w; vec3 paint = coat(kind, seed), white = diffuseColor.rgb;
+vec3 lightIn = vec3(0.); float glazing = 0.;
 if (vUp > 0.5) {
   float r = h11(seed + 29.0);
   if (vDress.z > 0.5) { float s = vP.y * 4.2, w = fwidth(s); diffuseColor.rgb = white * mix(vec3(0.98, 0.36, 0.19), vec3(0.80, 0.28, 0.16), r) * mix(1.0, 0.78 + 0.3 * fract(s), 1.0 - smoothstep(0.3, 0.8, w)); }
@@ -428,10 +444,74 @@ if (vUp > 0.5) {
   // Sills catch light, the wall below the eaves and at the foot is darker.
   float real = up * vReal; diffuseColor.rgb *= mix(0.80, 1.0, smoothstep(0.0, 1.6, real)); diffuseColor.rgb = mix(diffuseColor.rgb, body * 1.10, smoothstep(vReal - 0.62, vReal - 0.5, real) * (1.0 - far * 0.5));
   if (!gl_FrontFacing) diffuseColor.rgb = body * 0.9;
-  float office = step(2.5, kind) * step(kind, 3.5); lamp = pane * (1.0 - shut) * (1.0 - stilts) * mix(step(0.56 - 0.1 * office, dice), 0.42, far); lamp = mix(lamp, pane * 1.5, shop); if (!gl_FrontFacing) lamp = 0.0;
+  if (gl_FrontFacing) {
+    float office = step(2.5,kind)*step(kind,3.5);
+    float r = h21(cell + vec2(seed*0.53,seed+7.));
+    float floorLight = h21(vec2(seed,cell.y));
+    float occupied = mix(0.12,0.5,awake) + office*(floorLight-0.64)*0.65;
+    float lit = smoothstep(r-0.045,r+0.045,occupied+.042*sin(cityTime*.11+seed+cell.x*6.));
+    vec3 bulb = mix(vec3(1.18,0.55,0.20),vec3(1.1,0.89,0.59),dice);
+    bulb = mix(bulb,vec3(0.71,0.9,1.11),office*(0.2+floorLight*0.67));
+    // Vertical mullions, shade from the lintel, and brighter shop windows at street level.
+    float frame = 1.-(1.-smoothstep(0.009,0.02+e.x,abs(f.x-0.5)))*(1.-smoothstep(0.015,0.12,wd.x));
+    float interior = mix(1.,0.44,smoothstep(hi.y-0.22,hi.y,f.y))*(0.65+0.55*dice);
+    if(night>.05 && far<.5 && r<.24 && office<.5) {
+      float x=f.x-.5-.21*sin(cityTime*.58+seed+cell.y);
+      float head=1.-smoothstep(.046,.07+e.x,length(vec2(x,f.y-.58)));
+      float shoulders=(1.-smoothstep(.074,.125+e.x,abs(x)))*(1.-smoothstep(.43,.55,f.y));
+      interior*=1.-.76*max(head,shoulders);
+      if(r<.065)bulb=mix(bulb,vec3(.44,.72,1.23),.68+.16*sin(cityTime*5.+seed)*sin(cityTime*2.));
+    }
+    glazing = pane*(1.-stilts)*mix(1.-shut,0.88,far);
+    diffuseColor.rgb *= 1.-pane*(1.-frame)*0.48;
+    lightIn = glazing*mix(bulb*mix(lit*interior,0.86+0.28*r,shop)*frame,
+      vec3(0.95,0.68,0.42)*mix(0.29*max(0.,occupied),0.56,shop),far);
+  }
 }
 `)
-        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += night * lamp * vec3(1.0, 0.80, 0.52) * 0.8;')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+totalEmissiveRadiance += night*lightIn;
+if (glazing > 0. || (vUp>0.5 && wet>0.)) {
+  vec3 look = normalize(vP-cameraPosition);
+  vec3 reflected = reflect(look,transformDirectionByInverseViewMatrix(normal,viewMatrix));
+  float gold = 1.-smoothstep(0.,0.4,solar.y);
+  float glint = pow(max(0.,dot(reflected,solar)),36.)*clearSky;
+  vec3 tint = mix(vec3(1.,0.92,0.75),vec3(1.,0.42,0.12),gold);
+  totalEmissiveRadiance += (glazing + 0.14*wet*vUp)*(glint*tint*0.73 +
+      vec3(0.041,0.089,0.15)*(1.-night)*(0.3+0.7*smoothstep(0.,65.,vP.y)));
+}`)
+    }
+    if (k === 'road' || k === 'walk') m.onBeforeCompile = s => {
+      Object.assign(s.uniforms,this.weather,{ night: this.night })
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 street;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nstreet = (modelMatrix*vec4(position,1.)).xyz;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 street;
+uniform vec3 solar;
+uniform float night, wet, clearSky;`)
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+if (night > 0. || wet > 0.) {
+  vec2 p = street.xz;
+  vec3 eye = normalize(cameraPosition-street);
+  float detail = 1.-smoothstep(550.,3000.,distance(cameraPosition,street));
+  // Two staggered runs of light. Only the existing asphalt and sidewalk polygons receive it.
+  vec2 q = vec2(dot(p,vec2(0.91,0.41)),dot(p,vec2(-0.41,0.91)));
+  vec2 pool = 0.5+0.5*cos(q*vec2(0.183,0.225)+sin(q.yx*0.062)*1.8);
+  float lamps = mix(0.24,pool.x*pool.y,detail);
+  vec3 amber = mix(vec3(0.96,0.54,0.22),vec3(1.,0.84,0.61),0.45+0.4*sin(q.x*0.044));
+  totalEmissiveRadiance += night*amber*(0.028+0.19*lamps);
+  if (wet > 0.) {
+    float textureM = 0.5+0.25*sin(q.x*1.41+sin(q.y*0.7))+0.25*sin(q.y*2.4+q.x*0.3);
+    float water = wet*mix(0.73,0.44+0.56*textureM,detail);
+    float fresnel = pow(1.-max(0.,eye.y),3.);
+    diffuseColor.rgb *= 1.-0.53*water;
+    float shine = max(0.,dot(reflect(-eye,vec3(0.,1.,0.)),solar));
+    vec3 reflection = mix(vec3(0.37,0.52,0.68),vec3(0.06,0.10,0.19),night);
+    totalEmissiveRadiance += water*(reflection*(0.09+0.63*fresnel)
+      + vec3(1.,0.72,0.43)*clearSky*pow(shine,80.)
+      + night*amber*lamps*(0.12+0.47*fresnel));
+  }
+}`)
     }
     if (k === 'water') m.onBeforeCompile = s => {
       s.uniforms.time = this.time; s.uniforms.night = this.night

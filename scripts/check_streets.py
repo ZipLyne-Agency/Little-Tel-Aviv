@@ -26,15 +26,18 @@ print('corners outside, by how far:', {f'>{d} m': int((dist > d).sum()) for d in
 worst = collections.Counter(int(pts[b//4, 4]) for b, d in zip(bad, dist) if d > 1); print('routes with corners over 1 m outside:', worst.most_common(12))
 json.dump([[round(float(v), 1) for v in pts[b//4]] for b, d in zip(bad, dist) if d > 1], open(C+'osm/outside.json', 'w'))
 # Trains
-tr = np.array([w.line for w in N.ways if w.kind == 'light_rail']); TT = STRtree(tr); far, lev = [], []
+tracks = {k: STRtree([w.line for w in N.ways if w.kind == k]) for k in ('rail', 'light_rail')}
+seen, far = set(), []
 for r, c in routes:
-    if not r[1]: continue
+    if not r[1] or r[6] in seen: continue
+    seen.add(r[6])
+    TT = tracks['rail' if r[3] == 2 else 'light_rail']
     p, a = paths.place(c, 5, 3, 3); q = shapely.points(p[:, :2]); i, d = TT.query_nearest(q, return_distance=True, all_matches=False); far += list(d)
 far = np.array(far); print(f'train places {len(far)}; from the mapped rails: median {np.median(far):.2f} m, 99% {np.percentile(far, 99):.2f} m, most {far.max():.2f} m')
 tun = [w for w in N.ways if w.kind == 'light_rail' and w.tunnel]; U = STRtree(np.array([w.line for w in tun]))
 stops = json.load(open(D+'/stops.json')); under, over = set(), set()
 for r, c in routes:
-    if r[1]:
+    if r[1] and r[3] != 2:
         s = np.r_[0, np.cumsum(np.hypot(*np.diff(c[:, :2], axis=0).T))]
         for k in range(0, len(r[8]), 3): (under if np.interp(r[8][k+1], s, c[:, 2]) < -3 else over).add(stops[r[8][k]][1])
 print('underground stations', len(under), sorted(under)); print('street stations', len(over)); print('both', under & over)

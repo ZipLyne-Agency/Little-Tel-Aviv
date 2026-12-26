@@ -1,7 +1,7 @@
 import { brotliDecompress } from 'node:zlib'
 import { promisify } from 'node:util'
 import { inFrame, toX, toZ } from '../src/shared/geo.ts'
-import { scheduleAt, type Live, type Route } from '../src/shared/routes.ts'
+import { isHeavyRail, scheduleAt, type Live, type Route } from '../src/shared/routes.ts'
 
 const unbrotli = promisify(brotliDecompress)
 const HOST = 'https://open-bus-siri-requester.hasadna.org.il/'
@@ -10,7 +10,7 @@ const LATEST = 80_000, AGAIN = 6_000
 const MINUTE = 60_000, IDLE = 15 * MINUTE, KEEP = 4, MAX_AGE = 5 * 60, OFF_LINE = 45
 
 export interface Visit { id: string; route: number; t: number; x: number; z: number; from: number; departs: number }
-interface Track { route: number; fixes: number[]; strays: number }
+interface Track { route: number; fixes: number[]; strays: number; departs: number }
 
 export const minutePath = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace(/[-T:]/g, '/') + '.br'
 
@@ -28,13 +28,15 @@ export function readVisits(json: any, routes: Map<number, Route>): Visit[] {
   return out
 }
 
+const paceGroup = (r: Route) => isHeavyRail(r) ? 2 : Number(r.rail)
+
 /** Turns raw positions into distance along each vehicle's route, and remembers the last few reports. */
 export class Tracker {
   readonly tracks = new Map<string, Track>()
   readonly routes: Map<number, Route>
-  /** Real and timetabled seconds spent on the road lately: per route, and for all trams [1] and all buses [0]. */
+  /** Real and timetabled seconds spent on the road lately: per route, and for trains [2], trams [1] and buses [0]. */
   private readonly spent = new Map<number, [real: number, planned: number]>()
-  private readonly all: [number, number][] = [[0, 0], [0, 0]]
+  private readonly all: [number, number][] = [[0, 0], [0, 0], [0, 0]]
   constructor(routes: Map<number, Route>) { this.routes = routes }
 
   private learn(r: Route, from: number, to: number, seconds: number) {
@@ -42,11 +44,11 @@ export class Tracker {
     if (from < r.stops[0].s + 60 || to > r.stops.at(-1)!.s - 100) return
     const planned = scheduleAt(r, to) - scheduleAt(r, from), own = this.spent.get(r.id) ?? [0, 0]
     this.spent.set(r.id, own)
-    for (const k of [own, this.all[Number(r.rail)]]) { k[0] += seconds; k[1] += planned }
+    for (const k of [own, this.all[paceGroup(r)]]) { k[0] += seconds; k[1] += planned }
   }
   /** The published timetable gives one running time for the whole day, so the real pace comes from the road. */
   pace(r: Route) {
-    const [real, planned] = this.all[Number(r.rail)], usual = planned > 300 ? real / planned : 1, own = this.spent.get(r.id) ?? [0, 0]
+    const [real, planned] = this.all[paceGroup(r)], usual = planned > 300 ? real / planned : 1, own = this.spent.get(r.id) ?? [0, 0]
     return Math.min(3, Math.max(0.6, (own[0] + usual * 900) / (own[1] + 900)))
   }
 
@@ -54,35 +56,44 @@ export class Tracker {
     for (const k of [...this.spent.values(), ...this.all]) { k[0] *= 0.94; k[1] *= 0.94 }
     for (const v of visits.sort((a, b) => a.t - b.t)) {
       const r = this.routes.get(v.route)!
+      let k = this.tracks.get(v.id)
+      if (k && v.t <= k.fixes[k.fixes.length - 2]) continue
       // Waiting at the first stop for a trip that starts later: not on the road yet.
       if (v.departs - v.t > 120) { this.tracks.delete(v.id); continue }
-      let k = this.tracks.get(v.id)
-      if (k && k.route !== v.route) k = undefined
+      if (k && (k.route !== v.route || (Number.isFinite(k.departs) && Number.isFinite(v.departs) && k.departs !== v.departs))) k = undefined
       const f = k?.fixes, lastT = f ? f[f.length - 2] : 0, lastS = f ? f[f.length - 1] : 0
-      if (f && v.t <= lastT) continue
       // The Red Line's own distance field is unreliable; its line never crosses itself, so it needs no hint.
       const hint = f ? lastS + Math.min(900, (v.t - lastT) * 6) : !r.rail && v.from > 0 ? v.from - r.clip : undefined
       const m = r.line.match(v.x, v.z, hint)
       // One stray position is usually a bad reading. Three in a row is a vehicle that left its route.
-      if (m.off > OFF_LINE) { if (k && ++k.strays >= 3) this.tracks.delete(v.id); continue }
+      // The reported train may be on a parallel platform track or at a station entrance.
+      const heavy = isHeavyRail(r)
+      if (m.off > (heavy ? 100 : OFF_LINE)) { if (k && ++k.strays >= 3) this.tracks.delete(v.id); continue }
       const s = Math.round(m.s)
       const back = lastS - s, speed = (s - lastS) / (v.t - lastT)
-      if (!f || back > 150 || speed > 40 || v.t - lastT > MAX_AGE) this.tracks.set(v.id, { route: v.route, fixes: [v.t, s], strays: 0 })
-      else { k!.strays = 0; this.learn(r, lastS, Math.max(lastS, s), v.t - lastT); f.push(v.t, Math.max(lastS, s)); if (f.length > KEEP * 2) f.splice(0, 2) }
+      if (!f || back > 150 || speed > (heavy ? 55 : 40) || v.t - lastT > MAX_AGE) this.tracks.set(v.id, { route: v.route, fixes: [v.t, s], strays: 0, departs: v.departs })
+      else {
+        if (Number.isFinite(v.departs)) k!.departs = v.departs
+        k!.strays = 0
+        this.learn(r, lastS, Math.max(lastS, s), v.t - lastT)
+        f.push(v.t, Math.max(lastS, s))
+        if (f.length > KEEP * 2) f.splice(0, 2)
+      }
     }
   }
 
   live(now: number, snapshot: number, next: number): Live {
-    const base = Math.floor(now / 1000) - 900, pace: Live['pace'] = {}, vehicles: Live['vehicles'] = []
+    const base = Math.floor(now / 1000) - 900, pace: Live['pace'] = {}, departures: Record<string, number> = {}, vehicles: Live['vehicles'] = []
     for (const [id, k] of this.tracks) {
       const f = k.fixes, n = f.length
       if (now / 1000 - f[n - 2] > MAX_AGE) { this.tracks.delete(id); continue }
       const end = this.routes.get(k.route)!.line.length - 40
       if (n > 2 && f[n - 1] > end && f[n - 3] > end) continue
       pace[k.route] ??= Math.round(this.pace(this.routes.get(k.route)!) * 100) / 100
+      if (Number.isFinite(k.departs)) departures[id] = k.departs
       vehicles.push([id, k.route, ...f.map((q, i) => (i % 2 ? q : Math.round(q - base)))])
     }
-    return { pace, now, base, snapshot, next, vehicles }
+    return { pace, departures, now, base, snapshot, next, vehicles }
   }
 }
 
@@ -152,8 +163,10 @@ export class Feed {
     this.lag = Math.min(75_000, latest.out - newest)
     const missed: number[] = []
     for (let m = Math.max(newest - 3 * MINUTE, this.snapshot + MINUTE); m < newest; m += MINUTE) missed.push(m)
-    for (const v of await Promise.all(missed.map(m => this.load(m).then(q => q.visits, () => [])))) this.tracker.add(v)
-    this.tracker.add(latest.visits); this.snapshot = newest
+    // Future timestamps can otherwise suppress subsequent real reports for the same vehicle.
+    const accept = (sample: Snapshot) => sample.visits.filter(v => v.t * 1000 <= Math.min(Date.now(), sample.out + 999))
+    for (const v of await Promise.all(missed.map(m => this.load(m).then(accept, () => [])))) this.tracker.add(v)
+    this.tracker.add(accept(latest)); this.snapshot = newest
     if (late) throw late
   }
 }

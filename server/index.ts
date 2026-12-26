@@ -1,5 +1,8 @@
 import { createServer } from 'node:http'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { StreetCache } from './mobility.ts'
 import { readFile, stat } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import { extname, join, normalize, sep } from 'node:path'
@@ -7,6 +10,24 @@ import { fileURLToPath } from 'node:url'
 import { Feed } from './feed.ts'
 import { readRoutes } from '../src/shared/routes.ts'
 
+import { SkyCache } from './sky.ts'
+const sky = new SkyCache()
+const port = Number(process.env.PORT ?? 8787), host = process.env.HOST ?? '127.0.0.1'
+let streetDb: DatabaseSync | undefined
+const streets = new StreetCache({
+  preview: ['127.0.0.1', '::1', 'localhost'].includes(host) ? {
+    lime: process.env.MOBILITY_LIME === '1', bird: process.env.MOBILITY_BIRD === '1',
+    dott: process.env.MOBILITY_DOTT === '1', waze: process.env.MOBILITY_WAZE === '1',
+  } : undefined,
+  sql(query, ...args) {
+    if (!streetDb) {
+      const dir = join(homedir(), 'Library', 'Caches', 'little-tel-aviv')
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      streetDb = new DatabaseSync(join(dir, 'streets.sqlite'))
+    }
+    return streetDb.prepare(query).all(...args)
+  },
+})
 const root = fileURLToPath(new URL('..', import.meta.url)), dist = join(root, 'dist'), data = join(root, 'public/data')
 const lines = readFileSync(join(data, 'lines.bin'))
 const feed = new Feed(readRoutes(JSON.parse(readFileSync(join(data, 'routes.json'), 'utf8')), new Int16Array(lines.buffer.slice(lines.byteOffset, lines.byteOffset + lines.byteLength))))
@@ -22,6 +43,14 @@ const server = createServer(async (req, res) => {
     const gzip = /\bgzip\b/.test(String(req.headers['accept-encoding']))
     if (req.method !== 'GET' && req.method !== 'HEAD') return void res.writeHead(405).end()
     res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (path === '/api/mobility' || path === '/api/traffic') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      return void res.end(await streets.read(path === '/api/mobility' ? 'mobility' : 'traffic'))
+    }
+    if (path === '/api/weather' || path === '/api/flights') {
+      res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'})
+      return void res.end(await sky.read(path === '/api/weather' ? 'weather' : 'flights'))
+    }
     if (path === '/api/live') {
       if (!live || Date.now() - live.at > 2000) live = { at: Date.now(), body: gzipSync(JSON.stringify(await feed.get())) }
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-cache', 'X-Now': String(Date.now()) })
@@ -50,5 +79,4 @@ const server = createServer(async (req, res) => {
     res.end()
   }
 })
-const port = Number(process.env.PORT ?? 8787), host = process.env.HOST ?? '127.0.0.1'
 server.listen(port, host, () => console.log(`http://${host}:${port}`))

@@ -1,12 +1,13 @@
-import { along, curve } from './shared/geo.ts'
+import { prediction, STALE_AFTER } from './prediction.ts'
 import { Crossings, HALF, STOP, TRAIN, type Crossing } from './crossings.ts'
 import { scheduleAt, type Live, type Route } from './shared/routes.ts'
 
-/**
- * The map plays this far behind the clock. A report is about a minute old when it is published and the
- * next one comes a minute later, so at this delay trams and most buses move between two real reports.
- */
-export const DELAY = 130
+/** Timestamp receipt before city assets or parsing can delay startup. */
+export async function requestLive() {
+  const response = await fetch('/api/live', { signal: AbortSignal.timeout(20000), cache: 'no-store' })
+  return { response, received: Date.now() }
+}
+type Initial = Promise<Awaited<ReturnType<typeof requestLive>> | undefined>
 /** Squares of 20 m along each side of the table that finds a bus its neighbours: a little more than the map. */
 const WIDE = 1200
 /** How far a bus pulls out to pass; the same as SIDE in scripts/lanes.py. */
@@ -15,18 +16,19 @@ const SIDE = 3.05
 interface Box { v: Vehicle; x: number; y: number; z: number; c: number; s: number; /** Half its length. */ l: number }
 /** Whether two rectangles overlap, with `a` made longer at the front by `more` and wider by `side`. */
 function touch(a: Box, b: Box, more: number, side: number) {
-  const x = b.x - a.x - a.c * more / 2, z = b.z - a.z - a.s * more / 2, la = a.l + more / 2, w = 1.27, cos = Math.abs(a.c * b.c + a.s * b.s), sin = Math.abs(a.c * b.s - a.s * b.c)
+  const x = b.x - a.x - a.c * more / 2, z = b.z - a.z - a.s * more / 2, la = a.l + more / 2, w = a.v.route.agency===2 || b.v.route.agency===2 ? 1.5 : 1.27, cos = Math.abs(a.c * b.c + a.s * b.s), sin = Math.abs(a.c * b.s - a.s * b.c)
   return Math.abs(x * a.c + z * a.s) < la + b.l * cos + w * sin && Math.abs(z * a.c - x * a.s) < w + side + b.l * sin + w * cos
     && Math.abs(x * b.c + z * b.s) < b.l + la * cos + (w + side) * sin && Math.abs(z * b.c - x * b.s) < w + la * sin + (w + side) * cos
 }
-/** The five cars of a train as boxes, front first. */
+/** Trams and mainline trains as boxes, front first. */
 function cars(v: Vehicle): Box[] {
   const out: Box[] = [], p = { x: 0, y: 0, z: 0, a: 0 }, s = v.s - v.lag
-  for (let d = 7; d < 71 && s > d; d += 14) { v.route.line.sample(s - d, p, v.near); out.push({ v, x: p.x, y: p.y, z: p.z, c: Math.cos(p.a), s: Math.sin(p.a), l: 7.2 }) }
+  const pitch=v.route.agency===2?20.4:14
+  for (let d = pitch/2; d < (v.route.agency===2?122:71) && s > d; d += pitch) { v.route.line.sample(s - d, p, v.near); out.push({ v, x: p.x, y: p.y, z: p.z, c: Math.cos(p.a), s: Math.sin(p.a), l: pitch/2 + .2 }) }
   return out
 }
-export interface Vehicle { id: string; route: Route; fixes: number[]; s: number; /** Metres per second on screen. */ speed: number; alpha: number; seen: number; x: number; y: number; z: number; a: number; /** How far it has dropped back so as not to stand inside the one ahead. */ lag: number; /** It would stand inside another vehicle. */ hit: boolean; /** There is no room to draw it. */ hid: boolean; /** Metres along its line in the last frame. */ moved: number; /** Metres it has pulled out to the left to pass. */ side: number; /** Passing another bus. */ out: boolean; /** Drawn outline as x, y, z points, for tapping. */ body: number[]
-  /** Kept from the last frame so it need not be worked out again: the stretch of line it is on, its motion between two reports, where it was drawn, and whether it was pulled out. */ near?: { i: number }; path?: ReturnType<typeof curve>; drawn?: number; leant?: boolean }
+export interface Vehicle { departs?: number; id: string; route: Route; fixes: number[]; s: number; /** Metres per second on screen. */ speed: number; alpha: number; seen: number; x: number; y: number; z: number; a: number; /** How far it has dropped back so as not to stand inside the one ahead. */ lag: number; /** It would stand inside another vehicle. */ hit: boolean; /** There is no room to draw it. */ hid: boolean; /** Metres along its line in the last frame. */ moved: number; /** Metres it has pulled out to the left to pass. */ side: number; /** Passing another bus. */ out: boolean; /** Drawn outline as x, y, z points, for tapping. */ body: number[]
+  /** Kept from the last frame so it need not be worked out again: the stretch of line it is on, its motion between two reports, where it was drawn, and whether it was pulled out. */ near?: { i: number }; path?: ReturnType<typeof prediction>; drawn?: number; leant?: boolean }
 
 export class LiveFeed {
   readonly vehicles = new Map<string, Vehicle>()
@@ -37,6 +39,14 @@ export class LiveFeed {
   private pace: Live['pace'] = {}
   private failed = false
   private timer = 0
+  private polling = false
+  private held = false
+  hold(on:boolean){
+    if(this.held===on)return
+    this.held=on
+    clearTimeout(this.timer)
+    if(!on&&!document.hidden)void this.poll()
+  }
   private round = 0
   private readonly changed: () => void
   private readonly crossings: Crossings
@@ -47,56 +57,73 @@ export class LiveFeed {
   search = Infinity
   constructor(routes: Map<number, Route>, changed: () => void) { this.routes = routes; this.changed = changed; this.crossings = new Crossings(routes.values()) }
 
-  start() {
-    void this.poll()
+  start(initial?:Initial) {
+    void this.poll(initial)
     document.addEventListener('visibilitychange', () => { if (!document.hidden) void this.poll() })
   }
   now() { return (Date.now() + this.skew) / 1000 }
   /** Moment the map is showing, unix seconds. */
-  shownAt() { return this.now() - DELAY }
-  /** Seconds between now and what is on screen, or undefined when the feed has stopped. */
+  shownAt() { return this.now() }
+  get revision() { return this.round }
+  /** Source batch age. Individual vehicles have their own observation times. */
   behind(): number | undefined {
     if (!this.snapshot) return undefined
     const late = this.now() - this.snapshot / 1000
-    return late > 300 ? undefined : Math.max(DELAY, late - 60)
+    return late > 300 ? undefined : Math.max(0, late)
   }
   /** The feed has answered or failed, and what we hold is too old to show as live. */
   get broken() { return (this.failed || this.round > 0) && this.behind() === undefined }
   /** Time of the last good data, unix seconds, or 0. */
   get lastGood() { return this.snapshot / 1000 }
   /** No report recent enough to move this vehicle. */
-  stale(v: Vehicle) { return this.shownAt() > v.fixes[v.fixes.length - 2] + 45 }
+  stale(v: Vehicle) { return this.broken || this.shownAt() > v.fixes[v.fixes.length - 2] + STALE_AFTER }
 
-  private async poll() {
+  private async poll(initial?:Initial) {
+    if(this.held||this.polling)return
+    this.polling=true
     clearTimeout(this.timer)
     let wait = 15000
     try {
-      const sent = Date.now(), r = await fetch('/api/live', { signal: AbortSignal.timeout(20000) })
+      const {response:r,received} = await initial ?? await requestLive()
       if (!r.ok) throw new Error(String(r.status))
-      const got = Date.now(), d = await r.json() as Live, now = Number(r.headers.get('x-now')) || d.now
-      this.skew = now - (sent + got) / 2
+      const d = await r.json() as Live, now = Number(r.headers.get('x-now')) || d.now
+      this.skew = now - received
       this.failed = false; this.snapshot = d.snapshot; this.pace = d.pace; this.round++
       for (const [id, routeId, ...f] of d.vehicles) {
         const route = this.routes.get(routeId as number)
         if (!route) continue
         const fixes = (f as number[]).map((q, i) => (i % 2 ? q : q + d.base)), old = this.vehicles.get(id as string)
-        if (old && old.route === route) { old.fixes = fixes; old.seen = this.round }
+        if (!fixes.length || fixes.at(-2)! > now / 1000 + 1) continue
+        if (old && old.route === route && (!old.departs || !d.departures?.[id] || old.departs === d.departures[id])) { old.fixes = fixes; old.seen = this.round }
         else this.vehicles.set(id as string, { id: id as string, route, fixes, s: NaN, speed: 0, alpha: 0, seen: this.round, x: 0, y: 0, z: 0, a: 0, lag: 0, hit: false, hid: false, moved: 0, side: 0, out: false, body: [], near: { i: -1 } })
+        this.vehicles.get(id as string)!.departs=d.departures?.[id]
       }
-      wait = Math.min(65000, Math.max(4000, d.next - now + 800 + Math.random() * 1700))
+      wait = Math.min(65000, Math.max(4000, d.next - this.now()*1000 + Math.random() * 500))
     } catch { this.failed = true }
+    this.polling=false
     this.changed()
-    if (!document.hidden) this.timer = window.setTimeout(() => void this.poll(), wait)
+    if (!this.held&&!document.hidden) this.timer = window.setTimeout(() => void this.poll(), wait)
   }
 
   /** Moves every vehicle to where it was at the shown moment, easing over corrections. */
   step(dt: number, paused: boolean) {
     const t = this.shownAt(), out = { x: 0, y: 0, z: 0, a: 0 }, b = { x: 0, y: 0, z: 0, a: 0 }, most = 28 * dt, ease = 1 - Math.exp(-dt * 2.5), settle = 1 - Math.exp(-dt)
     for (const v of this.vehicles.values()) {
-      const gone = v.seen < this.round, path = v.path && v.path.f === v.fixes && t > v.path.from && t < v.path.to ? v.path : v.path = curve(v.fixes, t), want = Math.min(v.route.line.length, path.at(t))
-      if (paused || Number.isNaN(v.s) || Math.abs(want - v.s) > 90) { v.s = want; v.alpha = v.speed = v.lag = v.side = v.moved = 0; v.out = false; v.hit = true }
-      else { const d = Math.min(most, Math.max(0, want - v.s) * ease); v.s += d; v.moved = d; if (dt) v.speed += (d / dt - v.speed) * settle }
-      v.alpha = Math.min(1, Math.max(0, v.alpha + (gone || v.hid || t < v.fixes[0] - 30 ? -dt : v.hit && !v.alpha ? 0 : dt) * 1.5))
+      const gone = v.seen < this.round || this.broken || t - v.fixes[v.fixes.length-2] > 170
+      const pace = this.pace[v.route.id] ?? 1
+      if (v.path?.fixes !== v.fixes || v.path.pace !== pace) v.path = prediction(v.route, v.fixes, pace)
+      const want = Math.min(v.route.line.length, v.path.at(t))
+      // Fade before a large correction, rather than driving backwards through a stop.
+      const relocate = want - v.s > (v.route.agency===2 ? 220 : 120) || v.s - want > 12
+      const fading = relocate && v.alpha > 0 && !paused
+      if (fading) { v.speed = v.moved = 0; v.alpha = Math.max(0, v.alpha - dt * 5) }
+      else if (paused || Number.isNaN(v.s) || relocate) {
+        // A slow frame should catch up without restarting every vehicle's fade.
+        if (!paused || !Number.isFinite(v.s) || gone) { v.alpha = 0; v.hit = true }
+        v.s = want; v.speed = v.lag = v.side = v.moved = 0; v.out = false
+      }
+      else { const d = Math.min(v.route.agency===2?50*dt:most, Math.max(0, want - v.s) * ease); v.s += d; v.moved = d; if (dt) v.speed += (d / dt - v.speed) * settle }
+      if (!fading) v.alpha = Math.min(1, Math.max(0, v.alpha + (gone || v.hid || t < v.fixes[0] - 30 ? -dt : v.hit && !v.alpha ? 0 : dt) * 1.5))
       if (gone && !v.alpha) { this.vehicles.delete(v.id); this.across.delete(v); continue }
       // Heading from a short chord, so a vehicle turns through a corner instead of snapping.
       const s = v.s - v.lag
@@ -119,7 +146,7 @@ export class LiveFeed {
     const rail = [...this.vehicles.values()].filter(v => v.route.rail).map(v => ({ v, cars: cars(v) }))
     for (const { v, cars: [b] } of rail) {
       let wait = false
-      const hit = !!b && rail.some(o => o.v !== v && !(v.alpha && !o.v.alpha) && !o.v.hid && o.cars.some((c, i) => {
+      const hit = !!b && rail.some(o => o.v !== v && (o.v.route.agency===2)===(v.route.agency===2) && !(v.alpha && !o.v.alpha) && !o.v.hid && o.cars.some((c, i) => {
         if (Math.abs(c.y - b.y) > 2.5 || !touch(b, c, 14, 0)) return false
         const d = (c.x - b.x) * b.c + (c.z - b.z) * b.s, facing = b.c * c.c + b.s * c.s
         // Level with the other one's first car, or nose to nose: one of the two has to give way.
@@ -155,7 +182,7 @@ export class LiveFeed {
     const mine: Box[] = []
     for (const v of this.vehicles.values()) {
       if (v.route.rail) {
-        if (v.alpha) for (const o of cars(v)) put(o)
+        if (v.alpha && v.route.agency!==2) for (const o of cars(v)) put(o)
       } else { const o = { v, x: v.x, y: v.y, z: v.z, c: Math.cos(v.a), s: Math.sin(v.a), l: 6.8 }; mine.push(o); if (!v.hid) put(o) }
     }
     const near = (b: Box, test: (o: Box) => boolean) => {
@@ -202,8 +229,8 @@ export class LiveFeed {
   private blocked(v: Vehicle, x: Crossing) {
     const t = this.shownAt(), clear = x.to + HALF, trains = [...this.vehicles.values()].filter(o => o.alpha && x.rails.has(o.route.id))
     for (let d = 0; d <= 30; d += 1.5) {
-      for (const o of trains) { const w = x.rails.get(o.route.id)!, s = along(o.fixes, t + d); if (s - Math.max(0, o.lag - d * 6) > w[0] - 6 && s - o.lag - TRAIN < w[1] + 2) return true }
-      if (d >= 3 && along(v.fixes, t + d) - Math.max(0, v.lag - d * 1.2) > clear) return false
+      for (const o of trains) { const w = x.rails.get(o.route.id)!, s = o.path!.at(t + d); if (s - Math.max(0, o.lag - d * 6) > w[0] - 6 && s - o.lag - TRAIN < w[1] + 2) return true }
+      if (d >= 3 && v.path!.at(t + d) - Math.max(0, v.lag - d * 1.2) > clear) return false
     }
     return true
   }

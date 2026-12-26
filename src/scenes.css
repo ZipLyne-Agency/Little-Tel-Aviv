@@ -1,0 +1,56 @@
+#explore, #scene .card { position:fixed }
+#explore, #scene { --edge-top: calc(16px + env(safe-area-inset-top)); --edge-side: 16px }
+#explore { inset-block-start:var(--edge-top); inset-inline-end:var(--edge-side); gap:7px; padding:0 14px; height:46px; align-items:center; flex-direction:row; font-weight:600; border-radius:16px; z-index:3 }
+#explore svg { color:var(--red) }
+[data-scene] :is(.side,.dock,#welcome), [data-scene] #labels { display:none }
+#scene .sceneTop { inset-block-start:var(--edge-top); inset-inline-start:var(--edge-side); max-width:calc(100vw - 175px); align-items:center; gap:12px; padding:6px 16px 6px 6px; flex-direction:row; border-radius:18px }
+[dir=rtl] #scene .sceneTop { padding:6px 6px 6px 16px }
+#scene small {display:block;font-size:13px;color:var(--soft)}
+#scene strong {font-size:16px;line-height:1.25}
+#scene button, #gallery button { background:var(--field);min-height:44px;padding-inline:14px;border-radius:13px;font-weight:600;white-space:nowrap }
+#scene button:is(:active,[aria-pressed=true]), #gallery button:is(:active,[aria-pressed=true]) { background:var(--strong);color:var(--on) }
+#gallery { width:min(420px,calc(100vw - 20px));max-width:100%;max-height:calc(100dvh - 32px);overflow:auto;scrollbar-width:none;overscroll-behavior:contain }
+#gallery header {padding:10px 12px 10px 18px;justify-content:space-between;position:sticky;top:0;background:var(--solid);z-index:1}
+#gallery header strong {font-size:21px;letter-spacing:-.025em}
+#gallery header button {width:44px;font-size:25px;padding:0}
+#gallery .choices {padding:0 14px 16px}
+#gallery h3 {font-size:14px;color:var(--soft);padding:17px 0 8px;text-transform:none;letter-spacing:0}
+#gallery .choices div {display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+#gallery .choices button {padding-inline:5px;font-size:14px}
+#gallery p {font-size:13px;color:var(--soft);margin-top:16px;line-height:1.45}
+#scene .sceneActions { inset-block-end:calc(24px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:7px; max-width:calc(100vw - 20px);gap:6px }
+.sceneActions>div {display:flex;gap:5px;flex-wrap:wrap;justify-content:center}
+.sceneActions input {min-width:min(290px,78vw);max-width:100%;height:34px;accent-color:var(--red);margin-inline:8px;touch-action:pan-y}
+[data-scene] .toast {top:calc(98px + env(safe-area-inset-top));white-space:normal;width:max-content;max-width:92vw;text-align:center}
+@media (hover:hover) {#gallery button:hover,#scene button:hover,#explore:hover{background:var(--edge)}}
+@media(max-width:940px){#scene .sceneActions{bottom:calc(66px + env(safe-area-inset-bottom))}[data-scene] #built{inset-block: auto calc(8px + env(safe-area-inset-bottom))}}
+@media(min-width:721px) and (max-width:940px){
+ :root[data-welcome]:not([data-scene]) #built {inset-inline:auto var(--edge-side,16px);inset-block-start:calc(76px + env(safe-area-inset-top))}
+}
+@media(max-width:720px){
+ #explore, #scene {--edge-top:calc(10px + env(safe-area-inset-top));--edge-side:10px}
+ :root:not([data-welcome],[data-scene]) #explore {top:calc(78px + env(safe-area-inset-top))}
+ #scene .sceneTop {max-width:calc(100vw - 132px);padding-inline:5px 9px;gap:8px}
+ #scene strong {font-size:14px} #scene small{font-size:12px}
+ #explore {font-size:14px;padding-inline:10px}
+ #scene button {font-size:14px;padding-inline:11px}
+ #scene .sceneActions{width:max-content;bottom:var(--foot)}
+ #scene .sceneActions button {flex:1}
+ :root:not([data-scene]) .side {max-height:calc(100dvh - 135px - env(safe-area-inset-top) - var(--foot))}
+}
+#gallery .choices .postcards { grid-template-columns:repeat(4,minmax(0,1fr));padding-top:5px }
+#gallery .postcards button { white-space:normal;line-height:1.12;font-size:13px;display:flex;flex-direction:column;align-items:stretch;padding:0 0 7px;gap:6px;overflow:hidden }
+#gallery .postcards svg { width:100%;height:auto;background:linear-gradient(#f89174,#ffdb92) }
+#gallery .postcards [data-act=beach] svg {background:#40c7ca}
+#gallery .postcards [data-act=driver] svg {background:#b7dcf5}
+#gallery .postcards [data-act=weather] svg {background:#385172}
+@media(max-width:395px){#gallery .choices div{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:940px){[data-scene] #built {display:none} #scene .sceneActions {bottom:calc(12px + env(safe-area-inset-bottom))}}
+@media(max-width:380px){#scene button {padding-inline:8px} #gallery .postcards button{font-size:12px}}
+@media(max-height:450px) and (max-width:940px) {
+ #scene .sceneActions {bottom:8px;left:10px;transform:none;max-width:calc(100vw - 190px)}
+ [data-scene] #built {left:auto;right:8px;transform:none}
+ :root:not([data-scene]) #explore {top:calc(8px + env(safe-area-inset-top));right:8px;left:auto}
+ :root:not([data-scene]) .dock {left:10px;right:128px;width:auto}
+ :root:not([data-scene]) .side {max-height:calc(100dvh - 84px - var(--foot,0px))}
+}

@@ -131,3 +131,67 @@ dialog::backdrop { background: rgb(14 15 18 / .5) }
 @media (max-width: 350px) { .near { padding-inline: 13px } .dock { gap: 4px } .dock .compass { display: none } }
 @keyframes rise { from { transform: translateY(24px); opacity: 0 } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+/* Transit controls share the same footprint in Hebrew and English. */
+.filters { display:grid; grid-template-columns:1.18fr 1fr; gap:6px; margin:4px 0 10px }
+.layer { --accent:#235ac2; display:flex; align-items:center; gap:7px; min-height:45px; padding:0 10px; font-weight:600; font-size:14px; white-space:nowrap; background:var(--field); border-radius:12px }
+.layer.rail { --accent:#c2223f }
+.layer.bikes { --accent:#087353 }
+.layer.roads { --accent:#a63e0c }
+.layer[aria-pressed=true] { color:white; background:var(--accent) }
+.layer:active,.foot button:active { opacity:.75 }
+.layer em { margin-inline-start:auto; font-size:13px; font-style:normal; font-variant-numeric:tabular-nums }
+.layer em:empty { display:none }
+.layer svg { width:18px; height:18px }
+.foot button { display:flex; gap:6px; align-items:center; justify-content:center; min-height:44px; min-width:44px; font-weight:600 }
+.foot .network,.foot .replay { color:var(--ink) }
+.foot .replay svg { width:17px }
+.home .foot { padding-block-start:4px }
+.dock .status { min-width:0; white-space:normal; line-height:1.2 }
+.dock .status span { overflow-wrap:anywhere }
+.street-status { padding:0 2px 8px; color:var(--soft); font-size:13px; line-height:1.35 }
+.weekend-off { margin-bottom:8px }
+.badge.mainline { background:#066c73 }
+.tabs .soft { padding-inline:6px; font-size:13px }
+header .tabs { gap:4px }
+.context { border-top:1px solid var(--line); margin-top:6px; padding-top:4px }
+.heard { display:block; font-size:13px; line-height:1.4; white-space:normal; font-variant-numeric:tabular-nums }
+.heard.stale { font-weight:600; color:var(--ink) }
+.heard.stale::before { content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:#d98a00; margin-inline-end:6px }
+.track .context .item::before { display:none }
+.panel .source { padding:12px 10px; overflow-wrap:anywhere }
+.panel header { overflow:auto; scrollbar-width:none; max-height:75% }
+.panel .acts button { padding-inline:6px }
+[data-playback] :is(.side,.dock),:root[data-playback=driver] #labels,:root[data-playback=passenger] #labels {display:none}
+.playback { position:fixed; z-index:6; inset-block-end:calc(18px + env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); padding:10px; display:grid; grid-template-columns:repeat(3,1fr); gap:7px; width:min(400px,calc(100vw - 20px)) }
+.playback strong { grid-column:1/-1; text-align:center; font-size:15px; padding:3px; font-variant-numeric:tabular-nums }
+.playback button { padding:0 9px; font-size:14px }
+.playback input { grid-row:2; grid-column:1/-1; width:100%; height:44px; accent-color:var(--red); cursor:pointer }
+.playback :is(.return,[aria-pressed=true]),.tabs [aria-pressed=true]{background:var(--strong);color:var(--on)}
+@media(max-width:920px){[data-playback] #built{display:none}}
+@media(max-width:720px){
+  .dock { gap:6px }
+  .dock .status { font-size:14px; gap:6px }
+  .dock .near { padding-inline:11px; gap:6px }
+  .home {padding:10px 12px 3px}
+  .tag {display:none}
+  .brand {margin-bottom:8px}
+  .brand>b {font-size:22px}
+  .filters {margin:2px 0 5px}
+  .panel {height:min(51dvh, 460px)}
+  .panel header {gap:7px;padding-block:8px}
+  .panel header .soft {font-size:14px}
+  .panel header .tabs .soft {font-size:13px}
+  .side:has(input:focus) {inset-block-end:max(var(--foot),var(--keys,0px));max-height:calc(100dvh - max(var(--foot),var(--keys,0px)) - 80px)}
+  .results .list {padding-block-end:12px}
+}
+@media(max-width:370px){
+  .layer{padding-inline:6px;gap:5px;font-size:13px}
+  .dock time {display:none}
+  .playback button{padding-inline:5px;font-size:13px}
+  .panel header .tabs .soft {font-size:12px;padding-inline:4px}
+}
+@media(max-height:560px){
+  .home {overflow:auto;scrollbar-width:none;max-height:100%}
+  .panel {height:100%;max-height:100%}
+  .panel header{max-height:60%}
+}

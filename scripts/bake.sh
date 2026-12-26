@@ -16,4 +16,8 @@ run python scripts/kerb.py                  # the kerb each bus stop stands at
 (cd scripts/models && run python station_plan.py && run python landmarks.py central-bus-station shalom-meir)   # the two buildings streets run through
 run python scripts/parked.py                # parked cars
 run python scripts/bake_city.py             # ground, trees, names
+run python scripts/bake_rail.py             # append heavy rail after building the street network
+run python scripts/service-calendar.py     # departures for the final set of routes
+run python scripts/sherut.py               # shared taxi route shapes for search
+node scripts/context.ts                    # bike paths, weekend lines, parking and station use
 run python scripts/check_streets.py         # is every bus inside its own street, and every train on its rails?

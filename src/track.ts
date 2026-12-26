@@ -64,7 +64,7 @@ void main(){
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 10.5
   }
   update(mpp: number, dim: number) {
-    this.u.width.value = Math.max(6, THREE.MathUtils.lerp(11, 6.5, THREE.MathUtils.smoothstep(mpp, 1, 8)) * mpp); this.u.dim.value = dim
+    this.u.width.value = Math.max(6, THREE.MathUtils.lerp(7.5, 5, THREE.MathUtils.smoothstep(mpp, 1, 8)) * mpp); this.u.dim.value = dim
     LIFT.value = 10 + 12 * THREE.MathUtils.smoothstep(mpp, 2, 5); this.u.top.value = FAR(mpp); this.mesh.visible = this.u.top.value > 0.01
   }
 }

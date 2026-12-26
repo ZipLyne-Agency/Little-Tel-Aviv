@@ -4,7 +4,7 @@ import { load } from './data.ts'
 import { CARS as CELL } from './cells.ts'
 import { FRAME } from './shared/geo.ts'
 import type { Tier } from './quality.ts'
-import { OVER } from './works.ts'
+import { CLOSED_ONLY, OVER } from './works.ts'
 
 const PAINT = ['#eeeeec', '#b9bcbf', '#7e8388', '#24262a', '#5b2a2c', '#3b4a5e', '#a79a84', '#6c7f86'].map(c => new THREE.Color(c))
 
@@ -16,7 +16,7 @@ export class Cars {
   private readonly fade = { value: 0 }
   private readonly mat: THREE.MeshLambertMaterial
   constructor(night: { value: number }) {
-    this.mat = new THREE.MeshLambertMaterial({ vertexColors: true, ...OVER })
+    this.mat = new THREE.MeshLambertMaterial({ vertexColors: true, ...CLOSED_ONLY, ...OVER })
     this.mat.onBeforeCompile = s => {
       s.uniforms.fade = this.fade; s.uniforms.night = night
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float _part;').replace('#include <color_vertex>', 'vColor = color; if (abs(_part - 1.0) < 0.5) vColor.rgb = instanceColor;')

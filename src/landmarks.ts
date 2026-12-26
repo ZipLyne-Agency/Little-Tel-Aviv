@@ -8,6 +8,10 @@ interface Landmark { name: string; file: string; x: number; z: number; rotation:
 /** The buildings people know, as models. */
 export class Landmarks {
   readonly group = new THREE.Group()
+  /** Shared, immutable source geometry for the exhibition, independent of map culling. */
+  private readonly models = new Map<string, THREE.BufferGeometry>()
+  model(name: string) { return this.models.get(name) }
+  get modelCount() { return this.models.size }
   private readonly all: { x: number; z: number; r: number; h: number; mesh: THREE.Mesh }[] = []
   private readonly mat: THREE.MeshLambertMaterial
   constructor(night: { value: number }) {
@@ -26,11 +30,12 @@ if (vPart > 6.5) { // Some offices are lit after dark, floor by floor and bay by
   private readonly depth = (() => { const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.BasicDepthPacking, side: THREE.DoubleSide }); m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${HEIGHT}`).replace('#include <begin_vertex>', '#include <begin_vertex>\ntransformed.y = position.y < 0.0 ? position.y : cityHeight(position.y);') }; return m })()
   async load() {
     const list = await fetch(`/models/landmarks.json?v=${__DATA__}`).then(r => { if (!r.ok) throw new Error('landmarks'); return r.json() as Promise<Landmark[]> }), loader = new GLTFLoader()
-    await Promise.all(list.map(async l => {
+    await Promise.allSettled(list.map(async l => {
       const g = await loader.loadAsync(`/${l.file}?v=${__DATA__}`)
       g.scene.updateMatrixWorld(true)
       g.scene.traverse(o => {
         if (!(o instanceof THREE.Mesh)) return
+        this.models.set(l.name, o.geometry)
         const m = new THREE.Mesh(o.geometry, this.mat); m.position.set(l.x, 0, l.z); m.rotation.y = l.rotation;  m.customDepthMaterial = this.depth; m.renderOrder = 10.1; m.castShadow = m.receiveShadow = true; m.updateMatrixWorld(); m.matrixAutoUpdate = false
         // Buses drive on top of the bus station, so that one always stands.
         const stays = l.name === 'central-bus-station'

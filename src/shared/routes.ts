@@ -16,18 +16,26 @@ export interface Route {
   pass: number[]
 }
 
+export const isHeavyRail = (r: Pick<Route, 'rail' | 'agency'>) => r.rail && r.agency === 2
+
 /** `lines.bin` holds every line one after another, column by column: steps in x, steps in z, heights, all in decimetres. */
 export function readRoutes(raw: RawRoute[], columns: Int16Array): Map<number, Route> {
   const out = new Map<number, Route>(), total = columns.length / 3
+  const paths = new Map<number, Line>()
   for (const [id, rail, short, agency, he, en, first, count, st, clip, under, x0, z0, pass] of raw) {
-    const p = new Float32Array(count * 2), h = new Float32Array(count)
-    for (let i = 0, x = x0, z = z0; i < count; i++) {
-      x += columns[first + i]; z += columns[total + first + i]
-      p[2 * i] = x / 10; p[2 * i + 1] = z / 10; h[i] = columns[2 * total + first + i] / 10
+    // Many train numbers share a single physical path in the bake.
+    let line = paths.get(first)
+    if (!line) {
+      const p = new Float32Array(count * 2), h = new Float32Array(count)
+      for (let i = 0, x = x0, z = z0; i < count; i++) {
+        x += columns[first + i]; z += columns[total + first + i]
+        p[2 * i] = x / 10; p[2 * i + 1] = z / 10; h[i] = columns[2 * total + first + i] / 10
+      }
+      paths.set(first, line = new Line(p, h))
     }
     const stops: Route['stops'] = []
     for (let i = 0; i < st.length; i += 3) stops.push({ stop: st[i], s: st[i + 1], t: st[i + 2] })
-    out.set(id, { id, rail: !!rail, short, agency, dest: [he, en], line: new Line(p, h), stops, clip, under, pass: pass ?? [] })
+    out.set(id, { id, rail: !!rail, short, agency, dest: [he, en], line, stops, clip, under, pass: pass ?? [] })
   }
   return out
 }
@@ -47,4 +55,8 @@ export function scheduleAt(r: Route, s: number): number {
  * What the server sends: vehicles as [id, route id, t0, s0, t1, s1, ...], times in seconds after `base`.
  * `pace` is how long each route really takes right now, as a multiple of its timetable.
  */
-export interface Live { pace: Record<number, number>; now: number; base: number; snapshot: number; next: number; vehicles: (string | number)[][] }
+export interface Live {
+  /** SIRI scheduled departure at the trip origin, in Unix seconds by vehicle ID. */
+  departures?: Record<string, number>
+  pace: Record<number, number>; now: number; base: number; snapshot: number; next: number; vehicles: (string | number)[][]
+}

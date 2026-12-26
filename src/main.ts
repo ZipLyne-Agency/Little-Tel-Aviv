@@ -1,15 +1,17 @@
 import * as THREE from 'three'
+import { Director } from './director.ts'
+
 import { MapControls } from 'three/addons/controls/MapControls.js'
 import { BloomEffect, EffectComposer, EffectPass, RenderPass, SMAAEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from 'postprocessing'
 import { N8AOPostPass } from 'n8ao'
 import './style.css'
-import { Cars } from './cars.ts'
+import { Streets } from './streets.ts'
 import { City } from './city.ts'
 import { Landmarks } from './landmarks.ts'
 import { type Kerb, Stations } from './stations.ts'
 import { lang, setLang, t } from './i18n.ts'
 import { applyLight, type Sky } from './light.ts'
-import { LiveFeed, type Vehicle } from './live.ts'
+import { LiveFeed, requestLive, type Vehicle } from './live.ts'
 import { Overlay, type Area, type Station, type StopDot, type Street } from './overlay.ts'
 import { firstTier, Governor, HANDHELD, handheld, pace, TIERS } from './quality.ts'
 import { FRAME, inFrame, Line, toX, toZ } from './shared/geo.ts'
@@ -17,7 +19,7 @@ import { readRoutes, type RawRoute, type RawStop, type Route } from './shared/ro
 import { Ui, type Pick } from './ui.ts'
 import { Buried, CLOSED, Ribbon, Track } from './track.ts'
 import { type Hole, Holes } from './works.ts'
-import { BUS, Fleet } from './vehicles.ts'
+import { BUS, Fleet, RAIL } from './vehicles.ts'
 
 setLang(lang)
 const params = new URLSearchParams(location.search), calm = matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -46,7 +48,7 @@ scene.matrixWorldAutoUpdate = false; hemi.updateMatrixWorld()
 
 const controls = new MapControls(camera, canvas)
 controls.enableDamping = true; controls.dampingFactor = 0.09; controls.zoomToCursor = true; controls.zoomSpeed = 1.3; controls.rotateSpeed = 0.6
-controls.minDistance = 32; controls.maxPolarAngle = 1.24; controls.minPolarAngle = 0.02; controls.screenSpacePanning = false
+controls.minDistance = 9; controls.maxPolarAngle = 1.48; controls.minPolarAngle = 0.02; controls.screenSpacePanning = false
 controls.listenToKeyEvents(canvas); controls.keyPanSpeed = 30
 
 // Picture
@@ -91,13 +93,10 @@ function resize() {
   camera.aspect = W / H; camera.updateProjectionMatrix(); frameShift(true)
 }
 
-// Light follows the real sun. `?at=HH:MM` shows another hour of today.
-const clockAt = params.get('at')?.match(/^(\d\d):(\d\d)$/)
-const skyTime = () => clockAt ? Date.parse(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' })}T${clockAt[0]}:00Z`) - 2 * 3600e3 : Date.now()
 const city = new City(sky.haze), landmarks = new Landmarks(city.night)
 let shadowKey = ''
-function light() {
-  applyLight(skyTime(), sun, hemi, sky)
+function light(ms = Date.now()) {
+  applyLight(ms, sun, hemi, sky)
   // Drawn straight to the screen, the haze skips the tone curve everything else goes through, so it is given here.
   if (direct) { const h = sky.haze, x = Math.min(h.r, h.g, h.b), o = x < 0.08 ? x - 6.25 * x * x : 0.04; h.setRGB(h.r - o, h.g - o, h.b - o) }
   city.setNight(sky.night); shadowKey = ''
@@ -123,12 +122,12 @@ function fly(to: Partial<typeof flight.to>, time = 1.1) {
   if (calm) return place(flight.to)
   flight.on = true; flight.t = 0; flight.time = time
 }
-let halts: Stations | undefined, following: string | undefined, picked: Pick | undefined, focus: ((v: Vehicle) => boolean) | undefined, ribbon: Ribbon | undefined, routeStops: { x: number; z: number; y: number }[] | undefined, stopTag: { x: number; z: number; y: number; name: string } | undefined, me: { x: number; z: number } | undefined, buses = true, before: ReturnType<typeof pose> | undefined, moved = false
+let halts: Stations | undefined, following: string | undefined, picked: Pick | undefined, focus: ((v: Vehicle) => boolean) | undefined, ribbon: Ribbon | undefined, routeStops: { x: number; z: number; y: number }[] | undefined, stopTag: { x: number; z: number; y: number; name: string } | undefined, me: { x: number; z: number } | undefined, buses = true, trains=true, before: ReturnType<typeof pose> | undefined, moved = false
 /** Slides the picture so what is selected sits in the middle of the area the panel leaves free. */
 const shift = { x: 0, y: 0 }
 let room: DOMRect | undefined, measured = 0
 function frameShift(now = false) {
-  const hello = document.documentElement.hasAttribute('data-welcome'), phone = W <= 720
+  const hello = !document.documentElement.hasAttribute('data-scene') && document.documentElement.hasAttribute('data-welcome'), phone = W <= 720
   if (now || performance.now() > measured + 120) { measured = performance.now(); room = document.querySelector<HTMLElement>(hello ? '#welcome' : '.panel:not([hidden])')?.getBoundingClientRect() }
   const r = room
   const x = r && !phone && !hello ? (lang === 'he' ? 1 : -1) * (r.width + 14) / 2 : 0, y = r && hello ? r.height / 2 : r && phone ? r.height / 2 - 40 : 0, k = now || calm ? 1 : 0.12
@@ -142,19 +141,20 @@ async function start() {
   // The ground and the vehicles are asked for first, together with the lines they run on. Everything else comes after the first picture.
   city.plainTrees = phoneLike
   light(); picture(); city.prepare = prepare
+  const firstReport = requestLive().catch(()=>undefined)
   const fleet = new Fleet(city.night), ground = Promise.all([city.load(), fleet.load()]); ground.catch(() => {})
   const samples = city.samples(), early = [prepare(samples.looks), prepare(samples.shadows, true), prepare(new Ribbon(new Float32Array([0, 0, 9, 0]), new Float32Array([0, 9]), new Float32Array(2), BUS).group)]
   const json = <T>(f: string) => fetch(`/data/${f}?v=${__DATA__}`).then(r => { if (!r.ok) throw new Error(f); return r.json() as Promise<T> })
   const [raw, lines, stops, streets, areas, kerb] = await Promise.all([json<RawRoute[]>('routes.json'), fetch(`/data/lines.bin?v=${__DATA__}`).then(r => r.arrayBuffer()), json<RawStop[]>('stops.json'), json<Street[]>('streets.json'), json<Area[]>('areas.json'), json<Kerb[]>('kerb.json'), document.fonts.load('600 14px "IBM Plex Sans Hebrew"', 'אA'), document.fonts.load('500 14px "IBM Plex Sans Hebrew"', 'אA')])
   const routes = readRoutes(raw, new Int16Array(lines)), railStops = new Set<number>(), floor = new Map<number, number>(), stations = new Map<string, Station>()
-  const rail = [...routes.values()].filter(r => r.rail).sort((a, b) => b.line.length - a.line.length)
+  const rail = [...routes.values()].filter(r => r.rail && r.agency!==2).sort((a, b) => b.line.length - a.line.length)
   // Bus stops stand at their own kerb, which the published positions often miss by a few metres.
   kerb.forEach(([x, z, y], i) => { stops[i][3] = x; stops[i][4] = z; if (y) floor.set(i, y) })
-  for (const r of rail) for (const { stop } of r.stops) {
+  for (const r of routes.values()) if(r.rail) for (const { stop } of r.stops) {
     if (railStops.has(stop)) continue
     railStops.add(stop)
     const [, he, en, x, z] = stops[stop], s = stations.get(he)
-    if (s) { s.stops.push(stop); s.x += (x - s.x) / s.stops.length; s.z += (z - s.z) / s.stops.length } else stations.set(he, { he, en, x, z, stops: [stop] })
+    if (s) { s.stops.push(stop); s.x += (x - s.x) / s.stops.length; s.z += (z - s.z) / s.stops.length } else stations.set(he, { he, en, x, z, stops: [stop], heavy:r.agency===2 })
   }
   const stationList = [...stations.values()], dots: StopDot[] = stops.map(([, he, en, x, z], i) => ({ i, x, z, y: floor.get(i) ?? 0, he, en, shelter: kerb[i]?.[4] === 2 })).filter(s => !railStops.has(s.i))
 
@@ -183,16 +183,32 @@ async function start() {
 
   const mid = stationList.find(s => s.en === 'Yehudit') ?? stationList[0]
   const feed = new LiveFeed(routes, () => {}), holes = new Holes()
-  feed.search = 3; feed.start()
+  feed.search = 3; feed.start(firstReport)
   scene.add(city.group, fleet.group, holes.group, ...red.map(r => r.mesh), ...buried.map(r => r.mesh))
 
+  const layers=new Streets()
+  scene.add(layers.group)
+  let director:Director|undefined
   const ui = new Ui(document.querySelector('#ui')!, feed, stops, stationList, {
+    layers,
+    replay: async()=>{if(!director)throw Error('loading');await director.replay(pose())},
+    cabin(id,mode){director?.ride(id,mode)},
     select(p) {
+      layers.setStop(p?.kind==='stop')
+      layers.select(p?.kind==='street'?p.pin:undefined)
+      layers.rebuild()
       // Closing the panel returns to the view it was opened from, unless the map was moved since.
       if (p && !picked) { before = pose(); moved = false }
       if (!p) { if (before && !moved) fly(before, 1.6); before = undefined }
       picked = p; ribbon?.dispose(); ribbon = undefined; focus = routeStops = stopTag = following = undefined
       if (!p) return
+      if(p.kind==='street'){
+        const {x,z,taxiRoute,rental}=p.pin
+        if(taxiRoute)fly({x,z,d:Math.max(14500,12500*H/W),a:0,p:.35})
+        else fly({x,z,d:rental?42:220,p:.65})
+        return
+      }
+      if(p.kind==='network')return
       if (p.kind === 'stop') {
         const s = p.stops.map(i => stops[i]), x = s.reduce((n, q) => n + q[3], 0) / s.length, z = s.reduce((n, q) => n + q[4], 0) / s.length
         stopTag = { x, z, y: floor.get(p.stops[0]) ?? 0, name: (lang === 'en' && s[0][2]) || s[0][1] }
@@ -203,7 +219,7 @@ async function start() {
       if (!r) return
       focus = q => q.route.short === r.short && q.route.agency === r.agency
       routeStops = r.stops.map(c => ({ x: stops[c.stop][3], z: stops[c.stop][4], y: floor.get(c.stop) ?? 0 }))
-      if (!r.rail) { ribbon = new Ribbon(r.line.p, r.line.at, r.line.h, BUS); scene.add(ribbon.group) } else routeStops = undefined
+      if (!r.rail || r.agency===2) { ribbon = new Ribbon(r.line.p, r.line.at, r.line.h, r.rail?RAIL:BUS); scene.add(ribbon.group) } else routeStops = undefined
       if (v) board(v); else {
         const q = r.line.p; let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9
         for (let i = 0; i < q.length; i += 2) { x0 = Math.min(x0, q[i]); x1 = Math.max(x1, q[i]); z0 = Math.min(z0, q[i + 1]); z1 = Math.max(z1, q[i + 1]) }
@@ -221,8 +237,8 @@ async function start() {
     follow(on) { const v = picked?.kind === 'vehicle' ? feed.vehicles.get(picked.id) : undefined; if (on && v) board(v); else following = undefined },
     following: () => !!following,
     north() { fly({ a: 0 }, 0.5) },
-    language() { labels.forget(); const p = picked; if (p?.kind === 'stop' && stopTag) stopTag.name = (lang === 'en' && stops[p.stops[0]][2]) || stops[p.stops[0]][1] },
-    buses(on) { buses = on },
+    language() { layers.rebuild(); labels.forget(); const p = picked; if (p?.kind === 'stop' && stopTag) stopTag.name = (lang === 'en' && stops[p.stops[0]][2]) || stops[p.stops[0]][1] },
+    filter(b,t) { buses=b;trains=t },
     // A train in the open, on the move and with a way still to go shows a first-time rider the most.
     ride() {
       const all = [...feed.vehicles.values()].filter(v => v.alpha > 0.3), trains = all.filter(v => v.route.rail)
@@ -247,17 +263,17 @@ async function start() {
     for (const [i, [x, z]] of hallAt.entries()) {
       if (Math.hypot(x - controls.target.x, z - controls.target.z) > reach * 1.6) { wide[i] = 0; continue }
       let near = picked?.kind === 'stop' && picked.stops.some(q => Math.hypot(stops[q][3] - x, stops[q][4] - z) < 80) ? 1 : 0
-      for (const v of feed.vehicles.values()) if (v.route.rail && v.y < -2 && v.alpha > 0.3) near = Math.max(near, Math.min(1, (150 - Math.hypot(v.x - x, v.z - z)) / 60))
+      for (const v of visible()) if (v.route.rail && v.route.agency!==2 && v.y < -2 && v.alpha > 0.3) near = Math.max(near, Math.min(1, (150 - Math.hypot(v.x - x, v.z - z)) / 60))
       // It slides open and shut rather than popping.
       const k = wide[i] = near > (wide[i] ?? 0) ? Math.min(near, (wide[i] ?? 0) + 0.03) : Math.max(near, (wide[i] ?? 0) - 0.03)
       if (k > 0.02) yield { ...halls[i], left: halls[i].left * k, right: halls[i].right * k }
     }
-    for (const v of feed.vehicles.values()) if (v.route.rail && v.y < -2 && v.alpha > 0.05 && Math.hypot(v.x - controls.target.x, v.z - controls.target.z) < reach * 1.6) { const s = v.s - v.lag, on = v.id === following; yield { line: v.route.line, from: s - (on ? 110 : 80), to: s + (on ? 60 : 9), left: 8.2, right: 3.7 } }
+    for (const v of visible()) if (v.route.rail && v.route.agency!==2 && v.y < -2 && v.alpha > 0.05 && Math.hypot(v.x - controls.target.x, v.z - controls.target.z) < reach * 1.6) { const s = v.s - v.lag, on = v.id === following || v === director?.vehicle; yield { line: v.route.line, from: s - (on ? 110 : 80), to: s + (on ? 60 : 9), left: 8.2, right: 3.7 } }
   }
 
   /** Buses at street level near the view: what they stand on stays closed. */
   function* decked(mpp: number): Generator<number[]> {
-    for (const v of feed.vehicles.values()) if (!v.route.rail && v.y < 1 && v.body.length > 5 && v.alpha > 0.3 && Math.hypot(v.x - controls.target.x, v.z - controls.target.z) < 700 * mpp + 200) yield v.body
+    for (const v of visible()) if (!v.route.rail && v.y < 1 && v.body.length > 5 && v.alpha > 0.3 && Math.hypot(v.x - controls.target.x, v.z - controls.target.z) < 700 * mpp + 200) yield v.body
   }
 
   // Tap: only a press that did not drag.
@@ -268,6 +284,9 @@ async function start() {
     fingers.delete(e.pointerId)
     if (k === 'pointercancel' || !press || press.many || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 7) { press = undefined; return }
     press = undefined
+    if(director?.mode)return
+    const pin=layers.pick(e.clientX,e.clientY)
+    if(pin){ui.open({kind:'street',pin});return}
     const h = labels.pick(e.clientX, e.clientY, e.pointerType !== 'mouse')
     ui.open(!h ? undefined : h.kind === 'vehicle' ? { kind: 'vehicle', id: h.id as string } : { kind: 'stop', stops: h.kind === 'stop' ? [h.id as number] : stations.get(h.id as string)!.stops })
   })
@@ -276,7 +295,7 @@ async function start() {
   canvas.addEventListener('pointermove', e => {
     // Dragging the map lets go of the vehicle; turning and zooming do not.
     if (press && !press.many && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 7) following = undefined
-    if (e.pointerType === 'mouse' && !e.buttons) canvas.style.cursor = labels.pick(e.clientX, e.clientY, false) ? 'pointer' : ''
+    if (e.pointerType === 'mouse' && !e.buttons) canvas.style.cursor = layers.pick(e.clientX,e.clientY)||labels.pick(e.clientX, e.clientY, false) ? 'pointer' : ''
   })
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && picked) ui.open(undefined) })
 
@@ -284,27 +303,36 @@ async function start() {
   const phone = W <= 720, home = { x: mid.x - 40, z: mid.z + 60, d: phone ? 940 : 980, p: 0.9, a: -0.42 }
   place({ ...home, d: calm ? home.d : 5200, p: calm ? home.p : 0.4, a: calm ? home.a : -0.05 }); if (!calm) fly(home, 3)
   addEventListener('resize', resize)
-  setInterval(light, 60000)
   await ground; await Promise.all([...early, prepare(scene)])
-  const parked = new Cars(city.night)
-  halts = new Stations(city.night, [...routes.values()].filter(r => r.rail && r.line.length > 15000).map(r => r.line), kerb, city.focus); scene.add(parked.group)
+  halts = new Stations(city.night, [...routes.values()].filter(r => r.rail && r.agency!==2 && r.line.length > 15000).map(r => r.line), kerb, city.focus)
   const join = async (loaded: Promise<unknown>, o: THREE.Object3D) => { await loaded; await prepare(o); scene.add(o) }
-  void (async () => { let more: Promise<unknown> | undefined; await Promise.all([join(landmarks.load(), landmarks.group), city.fill(() => { more = Promise.all([join(halts!.load(), halts!.group), parked.load().then(() => prepare(parked.sample()))]); more.catch(() => {}) })]); await more })().catch(fatal)
+  void (async () => { let more: Promise<unknown> | undefined; await Promise.all([join(landmarks.load(), landmarks.group), city.fill(() => { more = Promise.all([join(halts!.load(), halts!.group)]); more.catch(() => {}) })]); await more })().catch(error=>console.warn('Scenery incomplete',error))
 
   const hidden = (x: number, z: number) => city.hidden(camera.position, x, z) || landmarks.hidden(camera.position, x, z)
   // As soon as the first positions arrive, the opening view settles on a train that is running near the middle of town.
   let opening = !location.hash
+  director=new Director({city,scene,landmarks,sky,ui,stops,feed,camera,target:controls.target,place,light,calm,
+    cancel(){flight.on=false;opening=false;following=undefined;controls.target.y=0}})
+  // Replay needs a transit layer even when the visitor was looking only at street data.
+  const replayAll=()=>director?.mode==='replay'&&!buses&&!trains
+  const visible=()=>director!.visible(buses||replayAll(),trains||replayAll(),focus)
   for (const k of ['pointerdown', 'wheel', 'keydown'] as const) addEventListener(k, () => { opening = false }, { passive: true })
   let last = performance.now(), keepAt = 0, tiles = 0, castAt = 0, casting = ''
   const frustum = new THREE.Frustum(), ball = new THREE.Sphere(), lens = new THREE.Matrix4(), governor = new Governor(best * 2 + 1, Math.max(phoneLike ? 24 : 27, idle() * 1.4))
   const inView = (x: number, z: number, r: number) => { ball.center.set(x, 0, z); ball.radius = r; return frustum.intersectsSphere(ball) }
   const tick = (now: number) => {
     requestAnimationFrame(tick)
-    if (document.hidden) { last = now; return }
+    if(!director)return
+    if (document.hidden || renderer.xr.isPresenting) { last = now; return }
     if (tier.fps === 30 && now - last < 30) return
     const raw = now - last, dt = Math.min(0.1, raw / 1000); last = now
 
-    feed.step(dt, raw > 3000)
+    camera.fov=32
+    controls.enabled=!director.inside
+    director.tick(dt,raw>3000,tier.name==='phone-low'||tier.name==='low',layers.roads)
+    if(!director.mode)layers.tick()
+    else layers.group.visible=false
+    if(!director.inside){
     if (opening && feed.vehicles.size) {
       let near: Vehicle | undefined, best = 6000
       for (const v of feed.vehicles.values()) { const d = Math.hypot(v.x - mid.x, v.z - mid.z) + (v.speed > 2 ? 0 : 1500); if (v.route.rail && v.alpha > 0.3 && d < best) { near = v; best = d } }
@@ -326,22 +354,29 @@ async function start() {
       }
       controls.update(dt)
       const c = controls.target, x = THREE.MathUtils.clamp(c.x, FRAME.x0, FRAME.x1) - c.x, z = THREE.MathUtils.clamp(c.z, FRAME.z0, FRAME.z1) - c.z
-      if (x || z || c.y) { D.set(x, -c.y, z); c.add(D); camera.position.add(D) }
+      if (x || z || (c.y)) { D.set(x, -c.y, z); c.add(D); camera.position.add(D) }
     }
-    frameShift()
-    const dist = camera.position.distanceTo(controls.target), mpp = 2 * Math.tan(16 * Math.PI / 180) * dist / H
-    camera.near = Math.max(1.5, dist * 0.05); camera.far = dist * 8 + 20000; camera.updateProjectionMatrix(); camera.updateMatrixWorld(); frustum.setFromProjectionMatrix(lens.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+    }
+    if(director.inside)camera.clearViewOffset()
+    else frameShift()
+    const dist = director.inside?70:camera.position.distanceTo(controls.target), mpp = 2 * Math.tan(16 * Math.PI / 180) * dist / H
+    if(!director.inside)camera.near = Math.max(.18, dist * 0.012); camera.far = dist * 8 + 20000; camera.updateProjectionMatrix(); camera.updateMatrixWorld(); frustum.setFromProjectionMatrix(lens.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
     fog.near = dist * 1.5 + 1500; fog.far = dist * 4.5 + 9000
 
-    city.update(controls.target, dist, tier, now / 1000); landmarks.update(controls.target, dist); halts?.update(dist, controls.target); parked.update(controls.target, dist, tier)
+    city.group.visible=landmarks.group.visible=fleet.group.visible=holes.group.visible=true
+    city.update(controls.target, dist, tier, director.clock); landmarks.update(controls.target, dist); halts?.update(dist, controls.target)
     // A station roof opens over the train being ridden.
-    { const w = city.focus.value, go = following ? 1 : 0; w.w += (go - w.w) * Math.min(1, dt * 4); if (w.w < 0.01) w.w = 0 }
-    fleet.update(feed.vehicles.values(), mpp, buses, focus, v => feed.stale(v), controls.target, inView, following)
+    { const w = city.focus.value, go = following || director.vehicle ? 1 : 0; w.w += (go - w.w) * Math.min(1, dt * 4); if (w.w < 0.01) w.w = 0 }
+    fleet.update(visible(), mpp, true, focus, v => director?.mode!=='replay'&&feed.stale(v), controls.target, inView, following,director.inside?director.vehicle?.id:undefined)
     holes.update(CLOSED(mpp) < 0.5 ? openings(mpp) : [], decked(mpp))
     for (const r of red) r.update(mpp, picked && ribbon ? 0.6 : 1)
     for (const r of buried) r.update(mpp)
     ribbon?.update(mpp, 6)
 
+    director.draw(dist)
+    const showRail=(trains||replayAll())&&!director.underground,showBus=buses||replayAll()
+    if(!showRail)for(const r of [...red,...buried])r.mesh.visible=false
+    halts!.group.visible=holes.group.visible=showRail
     // While the city is still coming in, its shadows follow in steps.
     if (now - castAt > 700) { castAt = now; casting = `${city.group.children.length},${landmarks.group.children.length}` }
     if (tier.shadow) {
@@ -357,7 +392,7 @@ async function start() {
     if (composer) composer.render(dt); else renderer.render(scene, camera)
 
     if (now - keepAt > 400) { keepAt = now; labels.keepOut = [...document.querySelectorAll('.card:not([hidden]), .dock')].map(e => e.getBoundingClientRect()); ui.heading(controls.getAzimuthalAngle()) }
-    labels.draw(camera, { stations: stationList, streets, areas, stops: dots, vehicles: feed.vehicles.values(), name: i => (lang === 'en' && stops[i][2]) || stops[i][1] }, { mpp, dist, night: sky.night, buses, selected: picked?.kind === 'vehicle' ? picked.id : undefined, stop: stopTag, me, focus, hidden, routeStops }, dt)
+    if(!director.inside)labels.draw(camera, { layers:director.mode?undefined:layers,target:controls.target,stations: showRail?stationList:[], streets, areas, stops: showBus?dots:[], vehicles: visible(), name: i => (lang === 'en' && stops[i][2]) || stops[i][1] }, { mpp, dist, night: sky.night, buses:showBus, selected: picked?.kind === 'vehicle' ? picked.id : undefined, stop: stopTag, me, focus, hidden, routeStops }, dt)
 
     if (city.group.children.length !== tiles) { tiles = city.group.children.length; governor.reset() }
     else if (tier.fps > 30 && !params.has('q') && governor.frame(raw)) {
@@ -366,7 +401,7 @@ async function start() {
     }
   }
   requestAnimationFrame(tick)
-  if (params.has('debug')) Object.assign(window, { tlv: { frame: FRAME, feed, controls, camera, renderer, city, ui, fly, pose, scene, get tier() { return tier.name }, get squeeze() { return squeeze }, labels } })
+  if (params.has('debug')) Object.assign(window, { tlv: { frame: FRAME, layers,director, feed, controls, camera, renderer, city, ui, fly, pose, scene, get tier() { return tier.name }, get squeeze() { return squeeze }, labels } })
 }
 
 function fatal(e: unknown) {
