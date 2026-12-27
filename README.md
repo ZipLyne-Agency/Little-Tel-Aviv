@@ -2,6 +2,12 @@
 
 תל אביב הקטנה. A Hebrew and English 3D map of Tel Aviv buses, the Red Line and Israel Railways, with optional street data.
 
+## License
+
+Little Tel Aviv’s original source code is available under the [MIT License](LICENSE).
+This license excludes datasets, live feeds, 3D models, images, logos and fonts.
+Third-party code and content retain their own licenses. See [Attribution](ATTRIBUTION.md) for sources and terms.
+
 ## Run
 
     npm install
